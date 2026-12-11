@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}Settings – AMBULINK{% endblock %}
+{% block page_title %}System Settings &amp; Safety Rules{% endblock %}
+{% block content %}
+<div class="row g-3">
+  <div class="col-lg-6">
+    <div class="amb-card p-3">
+      <h6 class="fw-semibold mb-2 small">Routing &amp; Corridor Parameters</h6>
+      <ul class="list-group list-group-flush small">
+        <li class="list-group-item d-flex justify-content-between px-0"><span>Route Score Travel Time Weight</span><b class="font-mono">0.50</b></li>
+        <li class="list-group-item d-flex justify-content-between px-0"><span>Route Score Congestion Weight</span><b class="font-mono">0.30</b></li>
+        <li class="list-group-item d-flex justify-content-between px-0"><span>Route Score Signal Delay Weight</span><b class="font-mono">0.20</b></li>
+        <li class="list-group-item d-flex justify-content-between px-0"><span>Junction STANDBY / PREPARING Threshold</span><b class="font-mono">180s / 90s</b></li>
+        <li class="list-group-item d-flex justify-content-between px-0"><span>Safety CLEARANCE / PRIORITY_GREEN Threshold</span><b class="font-mono">35s / 20s</b></li>
+      </ul>
+    </div>
+  </div>
+  <div class="col-lg-6">
+    <div class="amb-card p-3">
+      <h6 class="fw-semibold mb-2 small">Security &amp; Simulation Boundaries</h6>
+      <ul class="small mb-0 d-grid gap-2 text-secondary ps-3">
+        <li>All passwords are salted &amp; hashed with Werkzeug PBKDF2-SHA256 in SQLite.</li>
+        <li>Server-side RBAC restricts emergency start, manual signal override, and hospital arrival confirmation by role.</li>
+        <li>Virtual signal controller blocks direct transitions to <code>PRIORITY_GREEN</code> without a <code>CLEARANCE</code> safety phase and blocks conflicting perpendicular green phases.</li>
+        <li><strong>Disclaimer:</strong> AMBULINK simulates virtual corridors and signals for demonstration and does not interface with municipal traffic hardware.</li>
+      </ul>
+    </div>
+  </div>
+</div>
+{% endblock %}

@@ -1,0 +1,84 @@
+{% extends "base.html" %}
+{% block title %}Emergency Corridors – AMBULINK{% endblock %}
+{% block page_title %}Emergency Corridors &amp; Coordination{% endblock %}
+{% block content %}
+<div class="row g-3">
+  <div class="col-lg-7">
+    <div class="amb-card p-3">
+      <h6 class="fw-semibold mb-2 small">Active Virtual Emergency Corridors</h6>
+      <div id="corridorsFeed" class="d-grid gap-2"></div>
+    </div>
+  </div>
+  <div class="col-lg-5 d-flex flex-column gap-3">
+    <div class="amb-card p-3">
+      <h6 class="fw-semibold mb-2 small">Centralized Priority Queue</h6>
+      <div id="pqFeed" class="d-grid gap-2 small"></div>
+    </div>
+    <div class="amb-card p-3">
+      <h6 class="fw-semibold mb-2 small">Conflict Resolution Audit Log</h6>
+      <div id="conflictFeed" class="d-grid gap-2 small" style="max-height: 290px; overflow-y: auto;"></div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  async function loadCorridors() {
+    const [emgRes, pqRes] = await Promise.all([
+      window.AMBULINK.api("/api/emergency/active"),
+      window.AMBULINK.api("/api/emergency/priority-queue"),
+    ]);
+
+    const feed = document.getElementById("corridorsFeed");
+    const active = emgRes.emergencies || [];
+    feed.innerHTML = active.length
+      ? active.map((e) => `
+        <div class="amb-subcard p-3">
+          <div class="d-flex justify-content-between align-items-center mb-1">
+            <div>
+              <span class="badge bg-success me-1">ACTIVE</span>
+              <strong class="font-mono">${e.emergency_code}</strong> &bull; <span class="font-mono">${e.vehicle_number}</span>
+            </div>
+            <span class="badge bg-danger">P${e.clinical_priority} ${e.emergency_category}</span>
+          </div>
+          <div class="small text-muted mb-2">${e.selected_route_name} &rarr; ${e.hospital_name} | ETA: <b class="font-mono text-dark">${window.AMBULINK.formatEta(e.estimated_duration_sec)}</b></div>
+          <div class="d-flex flex-wrap gap-2">
+            ${(e.corridor_junctions || []).map((cj) => `
+              <div class="px-2 py-1 rounded border bg-white small">
+                <div class="fw-semibold">${cj.sequence_order}. ${cj.junction_code} (${cj.approach_direction})</div>
+                <div class="font-mono">ETA: ${window.AMBULINK.formatEta(cj.predicted_eta_sec)} &bull; ${window.AMBULINK.signalBadge(cj.signal_state)}</div>
+              </div>
+            `).join("")}
+          </div>
+        </div>
+      `).join("")
+      : '<div class="text-muted small">No active corridors right now. Start one from Ambulance Console.</div>';
+
+    document.getElementById("pqFeed").innerHTML = (pqRes.queue || []).length
+      ? pqRes.queue.map((q) => `
+        <div class="amb-subcard p-2 d-flex justify-content-between align-items-center">
+          <div><b>Rank #${q.queue_rank}:</b> <span class="font-mono">${q.vehicle_number}</span> (${q.emergency_code})</div>
+          <span class="badge bg-danger">P${q.clinical_priority}</span>
+        </div>
+      `).join("")
+      : '<div class="text-muted">No queued requests.</div>';
+
+    document.getElementById("conflictFeed").innerHTML = (pqRes.conflict_logs || []).length
+      ? pqRes.conflict_logs.map((l) => `
+        <div class="p-2 border rounded bg-warning-subtle bg-opacity-25">
+          <div class="fw-semibold">${l.junction_code} — ${l.conflict_details || 'Conflict Checked'}</div>
+          <div class="text-muted">${window.AMBULINK.escapeHtml(l.reason)}</div>
+        </div>
+      `).join("")
+      : '<div class="text-muted">No multi-ambulance conflicts recorded yet.</div>';
+  }
+
+  loadCorridors();
+  ["corridor_created", "corridor_update", "corridor_closed", "junction_update"].forEach((ev) => {
+    window.AMBULINK.on(ev, loadCorridors);
+  });
+})();
+</script>
+{% endblock %}

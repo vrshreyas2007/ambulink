@@ -1,0 +1,151 @@
+{% extends "base.html" %}
+{% block title %}Virtual Traffic Junctions – AMBULINK{% endblock %}
+{% block page_title %}Traffic Junction &amp; Virtual Signals{% endblock %}
+{% block content %}
+<div class="amb-card p-2 px-3 mb-3 d-flex flex-wrap align-items-center justify-content-between gap-2 small">
+  <span class="text-muted">Simulated virtual signals with enforced safety phases:</span>
+  <div class="phase-pipeline">
+    <span class="signal-lamp sig-NORMAL">NORMAL</span><span class="phase-arrow">&rarr;</span>
+    <span class="signal-lamp sig-STANDBY">STANDBY</span><span class="phase-arrow">&rarr;</span>
+    <span class="signal-lamp sig-PREPARING">PREPARING</span><span class="phase-arrow">&rarr;</span>
+    <span class="signal-lamp sig-CLEARANCE">CLEARANCE</span><span class="phase-arrow">&rarr;</span>
+    <span class="signal-lamp sig-PRIORITY_GREEN">PRIORITY_GREEN</span>
+  </div>
+</div>
+
+<div class="row g-2" id="junctionsGrid"></div>
+
+<div class="amb-card p-3 mt-3">
+  <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+    <h6 class="fw-semibold mb-0 small">Signal Transition Audit Log</h6>
+    <select id="logJunctionSelect" class="form-select form-select-sm w-auto" onchange="loadJunctionLogs()"></select>
+  </div>
+  <div class="table-responsive" style="max-height: 200px; overflow-y: auto;">
+    <table class="table table-sm align-middle mb-0">
+      <thead>
+        <tr>
+          <th>Time</th>
+          <th>Junction</th>
+          <th>Transition</th>
+          <th>Direction</th>
+          <th>Authorized By</th>
+          <th>Reason</th>
+        </tr>
+      </thead>
+      <tbody id="signalLogsBody"></tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  function getBulbs(state) {
+    const redOn = ["CLEARANCE"].includes(state);
+    const amberOn = ["STANDBY", "PREPARING", "RECOVERING"].includes(state);
+    const greenOn = ["PRIORITY_GREEN", "COMPLETED"].includes(state);
+    return `
+      <div class="traffic-head">
+        <div class="traffic-bulb red ${redOn ? 'on' : ''}"></div>
+        <div class="traffic-bulb amber ${amberOn ? 'on' : ''}"></div>
+        <div class="traffic-bulb green ${greenOn ? 'on' : ''}"></div>
+      </div>
+    `;
+  }
+
+  async function loadJunctions() {
+    const res = await window.AMBULINK.api("/api/junctions");
+    const junctions = res.junctions || [];
+    const grid = document.getElementById("junctionsGrid");
+
+    grid.innerHTML = junctions.map((j) => `
+      <div class="col-md-6 col-xl-4">
+        <div class="amb-card p-3 h-100 d-flex flex-column justify-content-between">
+          <div>
+            <div class="d-flex justify-content-between align-items-start gap-2">
+              <div>
+                <span class="badge bg-light text-dark border font-mono">${j.code}</span>
+                <h6 class="fw-semibold mt-1 mb-0 small">${window.AMBULINK.escapeHtml(j.name)}</h6>
+                <div class="text-muted" style="font-size: 0.72rem;">${j.road_axis_ns} &times; ${j.road_axis_ew}</div>
+              </div>
+              ${getBulbs(j.signal_state)}
+            </div>
+            <hr class="my-2" />
+            <div class="d-grid gap-1" style="font-size: 0.78rem;">
+              <div class="d-flex justify-content-between align-items-center">
+                <span class="text-muted">Signal</span>
+                ${window.AMBULINK.signalBadge(j.signal_state)}
+              </div>
+              <div class="d-flex justify-content-between align-items-center">
+                <span class="text-muted">Congestion</span>
+                ${window.AMBULINK.congestionBadge(j.congestion_level)}
+              </div>
+              <div class="d-flex justify-content-between">
+                <span class="text-muted">Approaching</span>
+                <span class="fw-semibold font-mono">${j.active_ambulance_number || 'None'}</span>
+              </div>
+              <div class="d-flex justify-content-between">
+                <span class="text-muted">Axis / ETA</span>
+                <span class="font-mono">${j.active_approach_direction || '—'} / ${window.AMBULINK.formatEta(j.predicted_eta_seconds)}</span>
+              </div>
+            </div>
+          </div>
+          <div class="mt-2 pt-2 border-top d-flex flex-wrap gap-1 align-items-center">
+            <span class="text-muted me-1" style="font-size: 0.72rem;">Sim:</span>
+            ${["LOW", "MEDIUM", "HIGH", "SEVERE"].map((lv) => `
+              <button class="btn btn-xs ${j.congestion_level === lv ? 'btn-dark' : 'btn-outline-secondary'}" onclick="setCongestion(${j.id}, '${lv}')">${lv}</button>
+            `).join("")}
+          </div>
+        </div>
+      </div>
+    `).join("");
+
+    const sel = document.getElementById("logJunctionSelect");
+    const prev = sel.value;
+    sel.innerHTML = junctions.map((j) => `<option value="${j.id}">${j.code} — ${j.name}</option>`).join("");
+    if (prev) sel.value = prev;
+    loadJunctionLogs();
+  }
+
+  window.setCongestion = async function (jid, level) {
+    try {
+      const res = await window.AMBULINK.api(`/api/junctions/${jid}/congestion`, {
+        method: "POST",
+        body: { level },
+      });
+      const msg = res.reroutes_triggered?.length
+        ? `Updated to ${level}; reroute alert triggered for active corridor!`
+        : `Simulated congestion set to ${level}.`;
+      window.AMBULINK.showToast("Junction Congestion Updated", msg, level === "HIGH" || level === "SEVERE" ? "WARNING" : "INFO");
+      loadJunctions();
+    } catch (e) {
+      window.AMBULINK.showToast("Update Error", e.message, "CRITICAL");
+    }
+  };
+
+  window.loadJunctionLogs = async function () {
+    const jid = document.getElementById("logJunctionSelect").value;
+    if (!jid) return;
+    const res = await window.AMBULINK.api(`/api/junctions/${jid}/logs`);
+    const body = document.getElementById("signalLogsBody");
+    body.innerHTML = (res.logs || []).length
+      ? res.logs.map((l) => `
+        <tr>
+          <td class="font-mono text-muted">${l.created_at}</td>
+          <td><b>${l.junction_code}</b></td>
+          <td>${l.previous_state} &rarr; <b>${l.new_state}</b></td>
+          <td>${l.approach_direction || '—'}</td>
+          <td><span class="badge bg-light text-dark border">${l.authorized_by}</span></td>
+          <td>${window.AMBULINK.escapeHtml(l.reason)}</td>
+        </tr>`).join("")
+      : '<tr><td colspan="6" class="text-muted text-center py-2">No signal transitions logged for this junction yet.</td></tr>';
+  };
+
+  loadJunctions();
+  ["junction_update", "corridor_update", "corridor_closed"].forEach((ev) => {
+    window.AMBULINK.on(ev, loadJunctions);
+  });
+})();
+</script>
+{% endblock %}

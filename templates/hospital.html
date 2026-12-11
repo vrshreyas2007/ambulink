@@ -1,0 +1,101 @@
+{% extends "base.html" %}
+{% block title %}Hospital Notifications – AMBULINK{% endblock %}
+{% block page_title %}Hospital Receiving Dashboard{% endblock %}
+{% block content %}
+<div class="amb-card p-2 px-3 mb-3 d-flex flex-wrap justify-content-between align-items-center gap-2">
+  <div class="d-flex align-items-center gap-2">
+    <label class="small fw-semibold mb-0 text-muted">Hospital:</label>
+    <select id="hospitalSelect" class="form-select form-select-sm w-auto" onchange="loadHospitalFeed()"></select>
+  </div>
+  <span class="sim-disclaimer-pill">Synthetic Patient &amp; Demo Hospital Data Only</span>
+</div>
+
+<div class="row g-3">
+  <div class="col-lg-7">
+    <div class="amb-card p-3">
+      <h6 class="fw-semibold mb-2 small">Incoming &amp; Recent Ambulances</h6>
+      <div id="incomingList" class="d-grid gap-2" style="max-height: calc(100vh - 220px); overflow-y: auto;"></div>
+    </div>
+  </div>
+  <div class="col-lg-5">
+    <div class="amb-card p-3">
+      <h6 class="fw-semibold mb-2 small">Live Socket.IO Notification Stream</h6>
+      <div id="hospNotifList" class="d-grid gap-2 small" style="max-height: calc(100vh - 220px); overflow-y: auto;"></div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  async function initHospital() {
+    const res = await window.AMBULINK.api("/api/hospitals");
+    const sel = document.getElementById("hospitalSelect");
+    sel.innerHTML = (res.hospitals || []).map((h) => `<option value="${h.id}">${h.name}</option>`).join("");
+    if (window.CURRENT_USER.hospital_id) {
+      sel.value = String(window.CURRENT_USER.hospital_id);
+      if (window.CURRENT_USER.role === "HOSPITAL") sel.disabled = true;
+    }
+    loadHospitalFeed();
+  }
+
+  window.loadHospitalFeed = async function () {
+    const hid = document.getElementById("hospitalSelect").value;
+    if (!hid) return;
+    const res = await window.AMBULINK.api(`/api/hospitals/${hid}/incoming`);
+    const list = document.getElementById("incomingList");
+    const incoming = res.incoming_emergencies || [];
+
+    list.innerHTML = incoming.length
+      ? incoming.map((e) => `
+        <div class="p-3 rounded border ${e.status === 'ACTIVE' ? 'border-danger bg-danger-subtle bg-opacity-10' : 'amb-subcard'}">
+          <div class="d-flex justify-content-between align-items-center mb-1">
+            <strong class="font-mono">${e.emergency_code} &bull; ${e.vehicle_number}</strong>
+            <span class="badge ${e.status === 'ACTIVE' ? 'bg-danger' : (e.status === 'COMPLETED' ? 'bg-success' : 'bg-secondary')}">${e.status}</span>
+          </div>
+          <div class="small mb-1">
+            <span class="badge bg-warning-subtle text-dark">${e.emergency_category} (P${e.clinical_priority})</span> &bull;
+            ETA: <b class="font-mono">${window.AMBULINK.formatEta(e.estimated_duration_sec)}</b>
+          </div>
+          <div class="text-muted mb-2" style="font-size: 0.76rem;">
+            ${window.AMBULINK.escapeHtml(e.selected_route_name)} &bull; <span class="font-mono">${e.ambulance_lat.toFixed(4)}, ${e.ambulance_lng.toFixed(4)}</span>
+          </div>
+          ${e.status === 'ACTIVE' ? `
+            <button class="btn btn-xs btn-success fw-semibold" onclick="confirmHospitalArrival(${hid}, ${e.id})">
+              Confirm Arrival &amp; Close Corridor
+            </button>` : ''}
+        </div>
+      `).join("")
+      : '<div class="text-muted small">No incoming ambulances for this hospital yet.</div>';
+
+    document.getElementById("hospNotifList").innerHTML = (res.notifications || []).length
+      ? res.notifications.map((n) => `
+        <div class="amb-subcard p-2">
+          <div class="d-flex justify-content-between gap-2">
+            <strong style="font-size: 0.78rem;">${window.AMBULINK.escapeHtml(n.title)}</strong>
+            <span class="badge bg-light text-dark border">${n.event_type}</span>
+          </div>
+          <div class="text-muted" style="font-size: 0.75rem;">${window.AMBULINK.escapeHtml(n.message)}</div>
+          <div class="text-muted font-mono mt-1" style="font-size: 0.68rem;">${n.created_at}</div>
+        </div>`).join("")
+      : '<div class="text-muted">No notifications yet.</div>';
+  };
+
+  window.confirmHospitalArrival = async function (hid, emgId) {
+    try {
+      await window.AMBULINK.api(`/api/hospitals/${hid}/confirm-arrival/${emgId}`, { method: "POST", body: {} });
+      window.AMBULINK.showToast("Arrival Confirmed", "Patient arrival recorded and virtual corridor closed.", "SUCCESS");
+      loadHospitalFeed();
+    } catch (e) {
+      window.AMBULINK.showToast("Error", e.message, "CRITICAL");
+    }
+  };
+
+  initHospital();
+  ["corridor_created", "corridor_update", "corridor_closed", "hospital_notification", "hospital_eta_update", "notification"].forEach((ev) => {
+    window.AMBULINK.on(ev, loadHospitalFeed);
+  });
+})();
+</script>
+{% endblock %}

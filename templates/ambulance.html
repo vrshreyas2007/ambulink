@@ -1,0 +1,459 @@
+{% extends "base.html" %}
+{% block title %}Ambulance Driver Console – AMBULINK{% endblock %}
+{% block page_title %}Ambulance Management &amp; Navigation{% endblock %}
+{% block content %}
+<div id="virtualLaneBanner" class="corridor-lane-banner mb-2 d-none">
+  <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 small">
+    <div>
+      <span class="badge bg-white text-success me-2">VIRTUAL LANE ACTIVE</span>
+      <strong class="font-mono" id="bannerEmergencyCode">EMG-</strong> &bull;
+      <span id="bannerRouteName">Corridor</span>
+    </div>
+    <div class="opacity-75">Simulated emergency passage guidance active.</div>
+  </div>
+</div>
+
+<div id="rerouteAlertBox" class="alert alert-warning py-2 d-none mb-2 small">
+  <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
+    <div>
+      <i class="bi bi-exclamation-triangle me-1"></i>
+      <strong>Congestion Detected Ahead:</strong> <span id="rerouteReasonText"></span>
+    </div>
+    <button class="btn btn-xs btn-warning fw-semibold" onclick="confirmRouteSwitch()">
+      Switch to Alternative Route
+    </button>
+  </div>
+</div>
+
+<div class="row g-3">
+  <div class="col-lg-4 d-flex flex-column gap-2">
+    <div class="amb-card p-3">
+      <h6 class="fw-semibold mb-2 small">Dispatch Control</h6>
+      <div class="mb-2">
+        <label class="form-label mb-1" style="font-size: 0.75rem;">Ambulance Unit</label>
+        <select id="ambSelect" class="form-select form-select-sm" onchange="onAmbulanceChanged()"></select>
+      </div>
+      <div class="mb-2">
+        <label class="form-label mb-1" style="font-size: 0.75rem;">Destination Hospital</label>
+        <select id="hospSelect" class="form-select form-select-sm"></select>
+      </div>
+      <div class="mb-2">
+        <label class="form-label mb-1" style="font-size: 0.75rem;">Emergency Category</label>
+        <select id="catSelect" class="form-select form-select-sm">
+          <option value="CRITICAL_CARDIAC">CRITICAL_CARDIAC (P5)</option>
+          <option value="STROKE">STROKE (P5)</option>
+          <option value="TRAUMA">TRAUMA (P4)</option>
+          <option value="MATERNITY">MATERNITY (P4)</option>
+          <option value="RESPIRATORY">RESPIRATORY (P3)</option>
+          <option value="URGENT_TRANSFER">URGENT_TRANSFER (P2)</option>
+        </select>
+      </div>
+
+      <div class="amb-subcard p-2 mb-2" style="font-size: 0.76rem;">
+        <div class="d-flex justify-content-between">
+          <span class="text-muted">GPS:</span>
+          <span id="gpsCoordsText" class="fw-semibold">—</span>
+        </div>
+        <div class="d-flex justify-content-between mt-1">
+          <span class="text-muted">Mode:</span>
+          <span id="gpsModeBadge" class="badge bg-secondary-subtle text-secondary border">SIMULATED</span>
+        </div>
+        <div class="d-flex gap-1 mt-2">
+          <button class="btn btn-outline-secondary btn-xs flex-fill" onclick="useBrowserGPS()">Browser GPS</button>
+          <button class="btn btn-outline-secondary btn-xs flex-fill" onclick="simulateGpsLoss()">Test GPS Loss</button>
+          <button class="btn btn-outline-secondary btn-xs flex-fill" onclick="resetDemoPos()" title="Reset to Bengaluru demo coordinates">Reset Pos</button>
+        </div>
+      </div>
+
+      <div class="d-grid gap-2" id="preEmergencyControls">
+        <button class="btn btn-outline-dark btn-sm" onclick="previewRoutes()">
+          Calculate Candidate Routes
+        </button>
+        <div class="form-check form-switch" style="font-size: 0.76rem;">
+          <input class="form-check-input" type="checkbox" id="autoSimCheck" checked />
+          <label class="form-check-label" for="autoSimCheck">Auto-simulate movement</label>
+        </div>
+        <button class="btn btn-danger btn-sm fw-semibold py-2" onclick="startEmergency()">
+          Start Emergency Corridor
+        </button>
+      </div>
+
+      <div class="d-grid gap-2 d-none" id="activeEmergencyControls">
+        <div class="row g-1 text-center amb-subcard p-2 m-0">
+          <div class="col-4">
+            <div class="text-muted" style="font-size: 0.68rem;">Timer</div>
+            <div class="fw-bold text-danger small" id="journeyTimer">00:00</div>
+          </div>
+          <div class="col-4 border-start border-end">
+            <div class="text-muted" style="font-size: 0.68rem;">ETA</div>
+            <div class="fw-bold text-primary small" id="activeEta">—</div>
+          </div>
+          <div class="col-4">
+            <div class="text-muted" style="font-size: 0.68rem;">Distance</div>
+            <div class="fw-bold small" id="activeDist">—</div>
+          </div>
+        </div>
+        <div class="d-flex gap-1">
+          <button class="btn btn-outline-dark btn-xs flex-fill" onclick="stepSimulation()">Step Move</button>
+          <button class="btn btn-outline-secondary btn-xs flex-fill" id="toggleAutoBtn" onclick="toggleAutoSim()">Toggle Auto</button>
+        </div>
+        <button class="btn btn-success btn-sm fw-semibold" onclick="completeEmergency()">Arrived / Stop Emergency</button>
+        <button class="btn btn-outline-danger btn-xs" onclick="cancelEmergency()">Cancel Emergency</button>
+      </div>
+    </div>
+
+    <div class="amb-card p-3 flex-grow-1">
+      <h6 class="fw-semibold mb-2 small">Candidate Routes</h6>
+      <div id="routesList" class="d-grid gap-2 small text-muted" style="max-height: 170px; overflow-y: auto;">
+        Select a hospital and calculate routes.
+      </div>
+    </div>
+  </div>
+
+  <div class="col-lg-8 d-flex flex-column gap-2">
+    <div class="amb-card p-3">
+      <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+        <h6 class="fw-semibold mb-0 small">Corridor Navigation Map</h6>
+        <span class="text-muted" style="font-size: 0.72rem;">Green: Active &bull; Indigo: Completed &bull; Dashed: Alternatives</span>
+      </div>
+      <div id="driverMap" class="map-container map-container-sm"></div>
+    </div>
+
+    <div class="amb-card p-3 flex-grow-1">
+      <h6 class="fw-semibold mb-2 small">Upcoming Junctions &amp; Signal ETAs</h6>
+      <div class="table-responsive" style="max-height: 175px; overflow-y: auto;">
+        <table class="table table-sm align-middle mb-0">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Junction</th>
+              <th>Axis</th>
+              <th>Remaining</th>
+              <th>ETA</th>
+              <th>Status</th>
+              <th>Signal</th>
+            </tr>
+          </thead>
+          <tbody id="corridorJunctionsBody">
+            <tr><td colspan="7" class="text-muted text-center py-2">No active emergency corridor.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  const mapCtrl = window.AMBULINK_MAP.createMap("driverMap", {{ map_center | tojson }}, {{ map_zoom }});
+  let ambulances = [];
+  let hospitals = [];
+  let junctions = [];
+  let previewedRoutes = [];
+  let selectedRouteId = null;
+  let activeEmergency = null;
+  let autoSimActive = true;
+  let timerInterval = null;
+
+  async function loadInitial() {
+    const [ambRes, hospRes, jncRes] = await Promise.all([
+      window.AMBULINK.api("/api/ambulances"),
+      window.AMBULINK.api("/api/hospitals"),
+      window.AMBULINK.api("/api/junctions"),
+    ]);
+    ambulances = ambRes.ambulances;
+    hospitals = hospRes.hospitals;
+    junctions = jncRes.junctions;
+
+    const ambSel = document.getElementById("ambSelect");
+    ambSel.innerHTML = ambulances.map((a) => `<option value="${a.id}">${a.vehicle_number} — ${a.driver_name} (${a.phone}) [${a.status}]</option>`).join("");
+    if (window.CURRENT_USER.ambulance_id) {
+      ambSel.value = String(window.CURRENT_USER.ambulance_id);
+      if (window.CURRENT_USER.role === "DRIVER") ambSel.disabled = true;
+    }
+
+    const hospSel = document.getElementById("hospSelect");
+    hospSel.innerHTML = hospitals.map((h) => `<option value="${h.id}">${h.name}</option>`).join("");
+
+    mapCtrl.renderHospitals(hospitals);
+    mapCtrl.renderJunctions(junctions);
+    mapCtrl.renderAmbulances(ambulances);
+    await refreshSelectedAmbulance();
+  }
+
+  async function refreshSelectedAmbulance() {
+    const ambId = Number(document.getElementById("ambSelect").value);
+    if (!ambId) return;
+    const [ambDetail, jncRes, allAmbRes] = await Promise.all([
+      window.AMBULINK.api(`/api/ambulances/${ambId}`),
+      window.AMBULINK.api("/api/junctions"),
+      window.AMBULINK.api("/api/ambulances"),
+    ]);
+    const amb = ambDetail.ambulance;
+    activeEmergency = ambDetail.active_emergency;
+    junctions = jncRes.junctions;
+    ambulances = allAmbRes.ambulances;
+
+    document.getElementById("gpsCoordsText").textContent = `${amb.current_lat.toFixed(4)}, ${amb.current_lng.toFixed(4)}`;
+    document.getElementById("gpsModeBadge").textContent = amb.gps_mode;
+
+    mapCtrl.renderJunctions(junctions);
+    mapCtrl.renderAmbulances(ambulances);
+
+    if (activeEmergency && activeEmergency.status === "ACTIVE") {
+      document.getElementById("preEmergencyControls").classList.add("d-none");
+      document.getElementById("activeEmergencyControls").classList.remove("d-none");
+      document.getElementById("virtualLaneBanner").classList.remove("d-none");
+      document.getElementById("bannerEmergencyCode").textContent = activeEmergency.emergency_code;
+      document.getElementById("bannerRouteName").textContent = activeEmergency.selected_route_name;
+      document.getElementById("activeEta").textContent = window.AMBULINK.formatEta(activeEmergency.estimated_duration_sec);
+      document.getElementById("activeDist").textContent = `${(activeEmergency.distance_meters / 1000).toFixed(2)} km`;
+
+      if (activeEmergency.congestion_alert_active && activeEmergency.recommended_alt_route) {
+        document.getElementById("rerouteAlertBox").classList.remove("d-none");
+        document.getElementById("rerouteReasonText").textContent = activeEmergency.recommended_alt_route.reason;
+      } else {
+        document.getElementById("rerouteAlertBox").classList.add("d-none");
+      }
+
+      renderCorridorJunctions(activeEmergency.corridor_junctions || []);
+      renderRoutesList([
+        { route_id: activeEmergency.selected_route_id, name: activeEmergency.selected_route_name, distance_meters: activeEmergency.distance_meters, duration_sec: activeEmergency.estimated_duration_sec, is_recommended: true, score: "ACTIVE" },
+        ...(activeEmergency.alternative_routes || [])
+      ], true);
+      mapCtrl.renderCorridors([activeEmergency], []);
+      startTimer(activeEmergency.started_at);
+    } else {
+      document.getElementById("preEmergencyControls").classList.remove("d-none");
+      document.getElementById("activeEmergencyControls").classList.add("d-none");
+      document.getElementById("virtualLaneBanner").classList.add("d-none");
+      document.getElementById("rerouteAlertBox").classList.add("d-none");
+      document.getElementById("corridorJunctionsBody").innerHTML = '<tr><td colspan="7" class="text-muted text-center py-2">No active emergency corridor.</td></tr>';
+      mapCtrl.renderCorridors([], previewedRoutes);
+      stopTimer();
+    }
+  }
+
+  function renderCorridorJunctions(cJuncs) {
+    const tbody = document.getElementById("corridorJunctionsBody");
+    if (!cJuncs.length) {
+      tbody.innerHTML = '<tr><td colspan="7" class="text-muted text-center">No mapped junctions along route.</td></tr>';
+      return;
+    }
+    tbody.innerHTML = cJuncs.map((cj) => `
+      <tr>
+        <td class="font-mono">${cj.sequence_order}</td>
+        <td class="fw-semibold">${window.AMBULINK.escapeHtml(cj.junction_name)}</td>
+        <td><span class="badge bg-light text-dark border">${cj.approach_direction}</span></td>
+        <td class="font-mono">${Math.round(cj.remaining_distance_m)} m</td>
+        <td class="fw-semibold font-mono">${window.AMBULINK.formatEta(cj.predicted_eta_sec)}</td>
+        <td><span class="badge bg-secondary-subtle text-dark">${cj.status}</span></td>
+        <td>${window.AMBULINK.signalBadge(cj.signal_state)}</td>
+      </tr>
+    `).join("");
+  }
+
+  function renderRoutesList(routes, activeMode = false) {
+    const box = document.getElementById("routesList");
+    if (!routes || !routes.length) {
+      box.innerHTML = '<div class="text-muted">No routes calculated yet.</div>';
+      return;
+    }
+    box.innerHTML = routes.map((r) => `
+      <div class="p-2 rounded border ${r.is_recommended ? 'border-success bg-success-subtle bg-opacity-25' : 'bg-light'}">
+        <div class="d-flex justify-content-between align-items-start gap-1">
+          <div class="fw-semibold text-dark" style="font-size: 0.78rem;">${window.AMBULINK.escapeHtml(r.name)}</div>
+          ${r.is_recommended ? '<span class="badge bg-success">Best</span>' : ''}
+        </div>
+        <div class="mt-1 text-muted font-mono" style="font-size: 0.72rem;">
+          ${(r.distance_meters / 1000).toFixed(2)} km &bull; ${window.AMBULINK.formatEta(r.duration_sec)}
+          ${r.score !== undefined ? `&bull; Score: <b class="text-dark">${r.score}</b>` : ''}
+        </div>
+        ${!activeMode ? `<button class="btn btn-xs btn-outline-success mt-1" onclick="selectPreviewRoute('${r.route_id}')">Select</button>` : ''}
+      </div>
+    `).join("");
+  }
+
+  window.onAmbulanceChanged = refreshSelectedAmbulance;
+  window.selectPreviewRoute = function (rid) {
+    selectedRouteId = rid;
+    previewedRoutes = previewedRoutes.map((r) => ({ ...r, is_recommended: r.route_id === rid }));
+    renderRoutesList(previewedRoutes, false);
+    mapCtrl.renderCorridors([], previewedRoutes);
+  };
+
+  window.previewRoutes = async function () {
+    try {
+      const ambId = Number(document.getElementById("ambSelect").value);
+      const hospId = Number(document.getElementById("hospSelect").value);
+      const res = await window.AMBULINK.api("/api/emergency/routes-preview", {
+        method: "POST",
+        body: { ambulance_id: ambId, hospital_id: hospId },
+      });
+      previewedRoutes = res.routes || [];
+      selectedRouteId = res.recommended_route ? res.recommended_route.route_id : null;
+      renderRoutesList(previewedRoutes, false);
+      mapCtrl.renderCorridors([], previewedRoutes);
+      window.AMBULINK.showToast("Routes Calculated", `Found ${previewedRoutes.length} routes (${res.routing_provider}).`, "INFO");
+    } catch (e) {
+      window.AMBULINK.showToast("Route Error", e.message, "CRITICAL");
+    }
+  };
+
+  window.startEmergency = async function () {
+    try {
+      const ambId = Number(document.getElementById("ambSelect").value);
+      const hospId = Number(document.getElementById("hospSelect").value);
+      const category = document.getElementById("catSelect").value;
+      autoSimActive = document.getElementById("autoSimCheck").checked;
+      const res = await window.AMBULINK.api("/api/emergency/start", {
+        method: "POST",
+        body: {
+          ambulance_id: ambId,
+          hospital_id: hospId,
+          emergency_category: category,
+          selected_route_id: selectedRouteId,
+          auto_simulate: autoSimActive,
+        },
+      });
+      previewedRoutes = [];
+      window.AMBULINK.showToast("Corridor Activated", `Emergency ${res.emergency.emergency_code} started.`, "SUCCESS");
+      await refreshSelectedAmbulance();
+    } catch (e) {
+      window.AMBULINK.showToast("Start Failed", e.message, "CRITICAL");
+    }
+  };
+
+  window.stepSimulation = async function () {
+    const ambId = Number(document.getElementById("ambSelect").value);
+    try {
+      await window.AMBULINK.api(`/api/ambulances/${ambId}/location`, {
+        method: "POST",
+        body: { advance_simulation_step: true, step_vertices: 2 },
+      });
+      await refreshSelectedAmbulance();
+    } catch (e) {
+      window.AMBULINK.showToast("Step Error", e.message, "WARNING");
+    }
+  };
+
+  window.toggleAutoSim = async function () {
+    const ambId = Number(document.getElementById("ambSelect").value);
+    autoSimActive = !autoSimActive;
+    await window.AMBULINK.api(`/api/ambulances/${ambId}/auto-sim`, {
+      method: "POST",
+      body: { enabled: autoSimActive },
+    });
+    window.AMBULINK.showToast("Simulation Mode", `Auto movement ${autoSimActive ? "ENABLED" : "PAUSED"}.`, "INFO");
+  };
+
+  window.confirmRouteSwitch = async function () {
+    if (!activeEmergency) return;
+    try {
+      await window.AMBULINK.api(`/api/emergency/${activeEmergency.id}/switch-route`, { method: "POST", body: {} });
+      window.AMBULINK.showToast("Route Switched", "Corridor switched to less congested route.", "SUCCESS");
+      await refreshSelectedAmbulance();
+    } catch (e) {
+      window.AMBULINK.showToast("Switch Failed", e.message, "CRITICAL");
+    }
+  };
+
+  window.completeEmergency = async function () {
+    if (!activeEmergency) return;
+    try {
+      await window.AMBULINK.api(`/api/emergency/${activeEmergency.id}/complete`, { method: "POST", body: {} });
+      window.AMBULINK.showToast("Journey Completed", "Hospital arrival confirmed & junctions restored.", "SUCCESS");
+      await refreshSelectedAmbulance();
+    } catch (e) {
+      window.AMBULINK.showToast("Error", e.message, "CRITICAL");
+    }
+  };
+
+  window.cancelEmergency = async function () {
+    if (!activeEmergency) return;
+    const reason = prompt("Enter cancellation reason:", "Driver cancelled emergency run");
+    if (!reason) return;
+    try {
+      await window.AMBULINK.api(`/api/emergency/${activeEmergency.id}/cancel`, { method: "POST", body: { reason } });
+      window.AMBULINK.showToast("Emergency Cancelled", "Corridor closed & signals restored.", "WARNING");
+      await refreshSelectedAmbulance();
+    } catch (e) {
+      window.AMBULINK.showToast("Cancel Error", e.message, "CRITICAL");
+    }
+  };
+
+  window.useBrowserGPS = function () {
+    const ambId = Number(document.getElementById("ambSelect").value);
+    if (!navigator.geolocation) {
+      window.AMBULINK.showToast("GPS Unavailable", "Browser geolocation not supported; simulated mode remains active.", "WARNING");
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        await window.AMBULINK.api(`/api/ambulances/${ambId}/location`, {
+          method: "POST",
+          body: { lat: pos.coords.latitude, lng: pos.coords.longitude, gps_available: true },
+        });
+        window.AMBULINK.showToast("GPS Updated", "Live browser GPS coordinates applied.", "SUCCESS");
+        await refreshSelectedAmbulance();
+      },
+      async () => {
+        await window.AMBULINK.api(`/api/ambulances/${ambId}/location`, {
+          method: "POST",
+          body: { gps_available: false },
+        });
+        window.AMBULINK.showToast("GPS Fallback", "Permission denied; simulated fallback mode active.", "WARNING");
+        await refreshSelectedAmbulance();
+      }
+    );
+  };
+
+  window.simulateGpsLoss = async function () {
+    const ambId = Number(document.getElementById("ambSelect").value);
+    await window.AMBULINK.api(`/api/ambulances/${ambId}/location`, {
+      method: "POST",
+      body: { gps_available: false },
+    });
+    window.AMBULINK.showToast("GPS Loss Simulated", "Switched to route-projection fallback safely.", "WARNING");
+    await refreshSelectedAmbulance();
+  };
+
+  window.resetDemoPos = async function () {
+    const ambId = Number(document.getElementById("ambSelect").value);
+    try {
+      await window.AMBULINK.api(`/api/ambulances/${ambId}/reset-demo`, { method: "POST", body: {} });
+      window.AMBULINK.showToast("Position Reset", "Ambulance reset to Bengaluru demo station.", "INFO");
+      await refreshSelectedAmbulance();
+    } catch (e) {
+      window.AMBULINK.showToast("Reset Blocked", e.message, "WARNING");
+    }
+  };
+
+  function startTimer(startedAtUtc) {
+    stopTimer();
+    const startMs = Date.parse(startedAtUtc.replace(" ", "T") + "Z");
+    function tick() {
+      const diff = Math.max(0, Math.floor((Date.now() - startMs) / 1000));
+      const m = String(Math.floor(diff / 60)).padStart(2, "0");
+      const s = String(diff % 60).padStart(2, "0");
+      document.getElementById("journeyTimer").textContent = `${m}:${s}`;
+    }
+    tick();
+    timerInterval = setInterval(tick, 1000);
+  }
+
+  function stopTimer() {
+    if (timerInterval) clearInterval(timerInterval);
+    timerInterval = null;
+    document.getElementById("journeyTimer").textContent = "00:00";
+  }
+
+  loadInitial();
+  ["corridor_created", "corridor_update", "corridor_closed", "junction_update", "ambulance_location"].forEach((ev) => {
+    window.AMBULINK.on(ev, refreshSelectedAmbulance);
+  });
+})();
+</script>
+{% endblock %}

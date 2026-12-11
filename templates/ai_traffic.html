@@ -1,0 +1,154 @@
+{% extends "base.html" %}
+{% block title %}AI Traffic Analysis – AMBULINK{% endblock %}
+{% block page_title %}AI Congestion Detection &amp; Scoring{% endblock %}
+{% block content %}
+<div class="row g-3">
+  <div class="col-lg-5 d-flex flex-column gap-3">
+    <div class="amb-card p-3">
+      <h6 class="fw-semibold mb-2 small">Scikit-learn ML Model Status</h6>
+      <div id="aiModelMeta" class="small">Loading model telemetry...</div>
+    </div>
+
+    <div class="amb-card p-3">
+      <h6 class="fw-semibold mb-2 small">Real-Time Congestion Prediction</h6>
+      <div class="mb-2">
+        <label class="form-label mb-1" style="font-size: 0.75rem;">Apply to Junction (optional)</label>
+        <select id="aiJunctionSelect" class="form-select form-select-sm"></select>
+      </div>
+      <div class="row g-2 mb-2">
+        <div class="col-6">
+          <label class="form-label mb-1" style="font-size: 0.75rem;">Vehicle Count</label>
+          <input type="number" id="aiVehicles" class="form-control form-control-sm" value="135" />
+        </div>
+        <div class="col-6">
+          <label class="form-label mb-1" style="font-size: 0.75rem;">Avg Speed (km/h)</label>
+          <input type="number" id="aiSpeed" class="form-control form-control-sm" value="14" step="0.5" />
+        </div>
+        <div class="col-4">
+          <label class="form-label mb-1" style="font-size: 0.75rem;">Occupancy (%)</label>
+          <input type="number" id="aiOcc" class="form-control form-control-sm" value="82" />
+        </div>
+        <div class="col-4">
+          <label class="form-label mb-1" style="font-size: 0.75rem;">Hour (0–23)</label>
+          <input type="number" id="aiHour" class="form-control form-control-sm" value="18" min="0" max="23" />
+        </div>
+        <div class="col-4">
+          <label class="form-label mb-1" style="font-size: 0.75rem;">Hist Index</label>
+          <input type="number" id="aiHist" class="form-control form-control-sm" value="0.80" step="0.05" min="0" max="1" />
+        </div>
+      </div>
+      <div class="form-check form-switch mb-2" style="font-size: 0.76rem;">
+        <input class="form-check-input" type="checkbox" id="aiForceFallback" />
+        <label class="form-check-label" for="aiForceFallback">Test Rule-Based Fallback Mode</label>
+      </div>
+      <button class="btn btn-dark btn-sm w-100 fw-semibold" onclick="runPrediction()">
+        Predict &amp; Classify Congestion
+      </button>
+
+      <div id="aiResultBox" class="mt-2 p-2 amb-subcard d-none small"></div>
+    </div>
+  </div>
+
+  <div class="col-lg-7 d-flex flex-column gap-3">
+    <div class="amb-card p-3">
+      <h6 class="fw-semibold mb-1 small">Optional Vision Extension (OpenCV / YOLO)</h6>
+      <div id="cameraExtBox" class="small text-muted">Checking vision module...</div>
+    </div>
+
+    <div class="amb-card p-3 flex-grow-1">
+      <h6 class="fw-semibold mb-2 small">Recent Traffic Classification Records</h6>
+      <div class="table-responsive" style="max-height: 360px; overflow-y: auto;">
+        <table class="table table-sm align-middle mb-0">
+          <thead>
+            <tr>
+              <th>Junction</th>
+              <th>Vehicles</th>
+              <th>Speed</th>
+              <th>Occupancy</th>
+              <th>Prediction</th>
+              <th>Confidence</th>
+              <th>Source</th>
+            </tr>
+          </thead>
+          <tbody id="aiRecordsBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  async function loadAI() {
+    const [statusRes, jncRes] = await Promise.all([
+      window.AMBULINK.api("/api/ai/status"),
+      window.AMBULINK.api("/api/junctions"),
+    ]);
+
+    document.getElementById("aiModelMeta").innerHTML = `
+      <div class="d-flex justify-content-between mb-1"><span class="text-muted">Model Type:</span><b>${statusRes.model_type}</b></div>
+      <div class="d-flex justify-content-between mb-1"><span class="text-muted">Status:</span><span class="badge ${statusRes.model_loaded ? 'bg-success-subtle text-success' : 'bg-warning-subtle text-warning'}">${statusRes.model_loaded ? 'READY' : 'FALLBACK'}</span></div>
+      <div class="d-flex justify-content-between mb-1"><span class="text-muted">Synthetic Val Accuracy:</span><b class="font-mono">${statusRes.model_accuracy !== null ? (statusRes.model_accuracy * 100).toFixed(1) + '%' : 'N/A'}</b></div>
+      <div class="text-muted mt-1" style="font-size: 0.74rem;">Features: <code>${(statusRes.features || []).join(', ')}</code></div>
+    `;
+
+    document.getElementById("cameraExtBox").textContent = statusRes.camera_extension?.reason || "Status unavailable";
+
+    const sel = document.getElementById("aiJunctionSelect");
+    sel.innerHTML = '<option value="">-- Prediction Only --</option>' +
+      (jncRes.junctions || []).map((j) => `<option value="${j.id}">${j.code} — ${j.name}</option>`).join("");
+
+    document.getElementById("aiRecordsBody").innerHTML = (statusRes.recent_records || []).map((r) => `
+      <tr>
+        <td class="font-mono"><b>${r.junction_code}</b></td>
+        <td class="font-mono">${r.vehicle_count}</td>
+        <td class="font-mono">${r.avg_speed_kmph} km/h</td>
+        <td class="font-mono">${r.road_occupancy_pct}%</td>
+        <td>${window.AMBULINK.congestionBadge(r.predicted_congestion)}</td>
+        <td class="font-mono">${r.confidence_score !== null ? (r.confidence_score * 100).toFixed(1) + '%' : 'Fallback'}</td>
+        <td><span class="badge bg-light text-dark border">${r.prediction_source}</span></td>
+      </tr>
+    `).join("");
+  }
+
+  window.runPrediction = async function () {
+    try {
+      const payload = {
+        junction_id: document.getElementById("aiJunctionSelect").value || null,
+        vehicle_count: Number(document.getElementById("aiVehicles").value),
+        avg_speed_kmph: Number(document.getElementById("aiSpeed").value),
+        road_occupancy_pct: Number(document.getElementById("aiOcc").value),
+        hour_of_day: Number(document.getElementById("aiHour").value),
+        historical_congestion_idx: Number(document.getElementById("aiHist").value),
+        force_fallback: document.getElementById("aiForceFallback").checked,
+      };
+      const res = await window.AMBULINK.api("/api/ai/predict-congestion", { method: "POST", body: payload });
+      const p = res.prediction;
+      const box = document.getElementById("aiResultBox");
+      box.classList.remove("d-none");
+      box.innerHTML = `
+        <div class="d-flex justify-content-between align-items-center mb-1">
+          <span class="text-muted">Predicted:</span>
+          ${window.AMBULINK.congestionBadge(p.congestion_level)}
+        </div>
+        <div class="d-flex justify-content-between mb-1">
+          <span class="text-muted">Source:</span>
+          <code>${p.prediction_source}</code>
+        </div>
+        <div class="d-flex justify-content-between">
+          <span class="text-muted">Confidence:</span>
+          <b class="font-mono">${p.confidence_score !== null ? (p.confidence_score * 100).toFixed(1) + '%' : 'N/A (Fallback)'}</b>
+        </div>
+      `;
+      loadAI();
+    } catch (e) {
+      window.AMBULINK.showToast("AI Error", e.message, "CRITICAL");
+    }
+  };
+
+  loadAI();
+})();
+</script>
+{% endblock %}

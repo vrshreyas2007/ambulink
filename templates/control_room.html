@@ -1,0 +1,194 @@
+{% extends "base.html" %}
+{% block title %}Traffic Command Center – AMBULINK{% endblock %}
+{% block page_title %}Traffic Control Command Center{% endblock %}
+{% block content %}
+<div class="row g-2 mb-3">
+  <div class="col-6 col-md-3">
+    <div class="kpi-card">
+      <div class="kpi-label">Active Corridors</div>
+      <div class="kpi-value text-danger mt-1" id="cr-active">0</div>
+    </div>
+  </div>
+  <div class="col-6 col-md-3">
+    <div class="kpi-card">
+      <div class="kpi-label">Available Ambulances</div>
+      <div class="kpi-value text-success mt-1" id="cr-avail">0</div>
+    </div>
+  </div>
+  <div class="col-6 col-md-3">
+    <div class="kpi-card">
+      <div class="kpi-label">Junctions Priority</div>
+      <div class="kpi-value text-primary mt-1" id="cr-jnc-active">0</div>
+    </div>
+  </div>
+  <div class="col-6 col-md-3">
+    <div class="kpi-card">
+      <div class="kpi-label">Congested Nodes</div>
+      <div class="kpi-value text-warning mt-1" id="cr-congested">0</div>
+    </div>
+  </div>
+</div>
+
+<div class="row g-3">
+  <div class="col-lg-8 d-flex flex-column gap-3">
+    <div class="amb-card p-3">
+      <div class="d-flex justify-content-between align-items-center mb-2">
+        <h6 class="fw-semibold mb-0 small">Citywide Live Corridor &amp; Fleet Map</h6>
+        <button class="btn btn-xs btn-outline-dark" onclick="refreshCommandRoom()">
+          <i class="bi bi-arrow-clockwise"></i> Sync State
+        </button>
+      </div>
+      <div id="commandMap" class="map-container map-container-sm"></div>
+    </div>
+
+    <div class="amb-card p-3">
+      <h6 class="fw-semibold mb-2 small">Active Emergency Corridors &amp; Override</h6>
+      <div class="table-responsive" style="max-height: 180px; overflow-y: auto;">
+        <table class="table table-sm align-middle mb-0">
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>Ambulance</th>
+              <th>Hospital</th>
+              <th>Category</th>
+              <th>Corridor</th>
+              <th>ETA</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="cr-active-body"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div class="col-lg-4 d-flex flex-column gap-2">
+    <div class="amb-card p-3">
+      <h6 class="fw-semibold mb-2 small">Priority Queue</h6>
+      <div id="cr-priority-queue" class="d-grid gap-2 small" style="max-height: 150px; overflow-y: auto;"></div>
+    </div>
+
+    <div class="amb-card p-3">
+      <h6 class="fw-semibold mb-2 small">Registered Ambulances</h6>
+      <div id="cr-fleet-list" class="d-grid gap-2 small" style="max-height: 165px; overflow-y: auto;"></div>
+    </div>
+
+    <div class="amb-card p-3 flex-grow-1">
+      <h6 class="fw-semibold mb-2 small">Hospitals Status</h6>
+      <div id="cr-hospital-list" class="d-grid gap-2 small" style="max-height: 150px; overflow-y: auto;"></div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  const mapCtrl = window.AMBULINK_MAP.createMap("commandMap", {{ map_center | tojson }}, {{ map_zoom }});
+
+  async function refreshCommandRoom() {
+    try {
+      const [ambRes, hospRes, jncRes, emgRes, pqRes] = await Promise.all([
+        window.AMBULINK.api("/api/ambulances"),
+        window.AMBULINK.api("/api/hospitals"),
+        window.AMBULINK.api("/api/junctions"),
+        window.AMBULINK.api("/api/emergency/active"),
+        window.AMBULINK.api("/api/emergency/priority-queue"),
+      ]);
+
+      const active = emgRes.emergencies || [];
+      const ambs = ambRes.ambulances || [];
+      const jncs = jncRes.junctions || [];
+      const hosps = hospRes.hospitals || [];
+
+      document.getElementById("cr-active").textContent = active.length;
+      document.getElementById("cr-avail").textContent = ambs.filter((a) => a.status === "AVAILABLE").length;
+      document.getElementById("cr-jnc-active").textContent = jncs.filter((j) => j.signal_state !== "NORMAL").length;
+      document.getElementById("cr-congested").textContent = jncs.filter((j) => ["HIGH", "SEVERE"].includes(j.congestion_level)).length;
+
+      mapCtrl.renderHospitals(hosps);
+      mapCtrl.renderJunctions(jncs);
+      mapCtrl.renderAmbulances(ambs);
+      mapCtrl.renderCorridors(active);
+
+      const tbody = document.getElementById("cr-active-body");
+      tbody.innerHTML = active.length
+        ? active.map((e) => `
+          <tr>
+            <td class="fw-bold font-mono">${window.AMBULINK.escapeHtml(e.emergency_code)}</td>
+            <td class="font-mono">${window.AMBULINK.escapeHtml(e.vehicle_number)}</td>
+            <td>${window.AMBULINK.escapeHtml(e.hospital_name)}</td>
+            <td><span class="badge bg-danger-subtle text-danger">${e.emergency_category} (P${e.clinical_priority})</span></td>
+            <td>${window.AMBULINK.escapeHtml(e.selected_route_name)}</td>
+            <td class="font-mono">${window.AMBULINK.formatEta(e.estimated_duration_sec)}</td>
+            <td class="text-nowrap">
+              <button class="btn btn-xs btn-outline-success" onclick="adminComplete(${e.id})">Complete</button>
+              <button class="btn btn-xs btn-outline-danger" onclick="adminCancel(${e.id})">Cancel</button>
+            </td>
+          </tr>`).join("")
+        : '<tr><td colspan="7" class="text-center text-muted py-2">No active emergency corridors.</td></tr>';
+
+      const pqBox = document.getElementById("cr-priority-queue");
+      const q = pqRes.queue || [];
+      pqBox.innerHTML = q.length
+        ? q.map((item) => `
+          <div class="amb-subcard p-2">
+            <div class="d-flex justify-content-between">
+              <strong>#${item.queue_rank} ${item.vehicle_number}</strong>
+              <span class="badge bg-danger">P${item.clinical_priority}</span>
+            </div>
+            <div class="text-muted" style="font-size: 0.74rem;">${item.emergency_code} &rarr; ${item.hospital_name}</div>
+            ${item.next_junction ? `<div class="mt-1" style="font-size: 0.74rem;">Next: <b>${item.next_junction.code}</b> (${window.AMBULINK.signalBadge(item.next_junction.signal_state)})</div>` : ''}
+          </div>`).join("")
+        : '<div class="text-muted">Priority queue is empty.</div>';
+
+      document.getElementById("cr-fleet-list").innerHTML = ambs.map((a) => `
+        <div class="amb-subcard d-flex justify-content-between align-items-center p-2">
+          <div>
+            <div class="fw-semibold font-mono" style="font-size: 0.78rem;">${a.vehicle_number}</div>
+            <div class="text-muted" style="font-size: 0.72rem;">${a.driver_name} &bull; ${a.phone}</div>
+          </div>
+          <span class="badge ${a.status === 'ON_EMERGENCY' ? 'bg-danger' : 'bg-success'}">${a.status}</span>
+        </div>`).join("");
+
+      document.getElementById("cr-hospital-list").innerHTML = hosps.map((h) => `
+        <div class="amb-subcard d-flex justify-content-between align-items-center p-2">
+          <div>
+            <div class="fw-semibold" style="font-size: 0.78rem;">${h.name}</div>
+            <div class="text-muted" style="font-size: 0.72rem;">ER Beds (Demo): ${h.emergency_beds_available}</div>
+          </div>
+          <span class="badge bg-primary-subtle text-primary">${h.incoming_count} incoming</span>
+        </div>`).join("");
+    } catch (e) {
+      console.error(e);
+    }
+  }
+
+  window.refreshCommandRoom = refreshCommandRoom;
+  window.adminComplete = async function (id) {
+    try {
+      await window.AMBULINK.api(`/api/emergency/${id}/complete`, { method: "POST", body: {} });
+      refreshCommandRoom();
+    } catch (e) {
+      window.AMBULINK.showToast("Action Blocked", e.message, "WARNING");
+    }
+  };
+  window.adminCancel = async function (id) {
+    const reason = prompt("Safety Check — Enter administrative override cancellation reason:");
+    if (!reason) return;
+    try {
+      await window.AMBULINK.api(`/api/emergency/${id}/cancel`, { method: "POST", body: { reason } });
+      window.AMBULINK.showToast("Override Applied", "Emergency cancelled and virtual signals restored.", "WARNING");
+      refreshCommandRoom();
+    } catch (e) {
+      window.AMBULINK.showToast("Override Rejected", e.message, "CRITICAL");
+    }
+  };
+
+  refreshCommandRoom();
+  ["corridor_created", "corridor_update", "corridor_closed", "junction_update", "ambulance_location"].forEach((ev) => {
+    window.AMBULINK.on(ev, refreshCommandRoom);
+  });
+})();
+</script>
+{% endblock %}

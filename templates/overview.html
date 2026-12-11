@@ -1,0 +1,132 @@
+{% extends "base.html" %}
+{% block title %}Overview – AMBULINK{% endblock %}
+{% block page_title %}System Overview{% endblock %}
+{% block content %}
+<div class="row g-2 mb-3">
+  <div class="col-6 col-xl-3">
+    <div class="kpi-card">
+      <div class="kpi-label">Active Emergencies</div>
+      <div class="kpi-value text-danger mt-1" id="ov-active-emg">0</div>
+      <div class="text-muted" style="font-size: 0.72rem;">Live virtual corridors</div>
+    </div>
+  </div>
+  <div class="col-6 col-xl-3">
+    <div class="kpi-card">
+      <div class="kpi-label">Available Ambulances</div>
+      <div class="kpi-value text-success mt-1" id="ov-avail-amb">0</div>
+      <div class="text-muted" style="font-size: 0.72rem;" id="ov-total-amb">Total fleet: 0</div>
+    </div>
+  </div>
+  <div class="col-6 col-xl-3">
+    <div class="kpi-card">
+      <div class="kpi-label">Virtual Junctions</div>
+      <div class="kpi-value mt-1" id="ov-jnc-count">0</div>
+      <div class="text-muted" style="font-size: 0.72rem;" id="ov-jnc-active">Priority active: 0</div>
+    </div>
+  </div>
+  <div class="col-6 col-xl-3">
+    <div class="kpi-card">
+      <div class="kpi-label">Simulated Time Saved</div>
+      <div class="kpi-value text-success mt-1" id="ov-time-saved">0s</div>
+      <div class="text-muted" style="font-size: 0.72rem;">Vs. unassisted baseline</div>
+    </div>
+  </div>
+</div>
+
+<div class="row g-3">
+  <div class="col-lg-8">
+    <div class="amb-card p-3">
+      <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+        <h6 class="fw-semibold mb-0 small"><i class="bi bi-geo-alt me-1"></i> Bengaluru Emergency Corridor Live Map</h6>
+        <div class="d-flex gap-2" style="font-size: 0.72rem;">
+          <span class="badge bg-success-subtle text-success border border-success-subtle">Active Corridor</span>
+          <span class="badge bg-danger-subtle text-danger border border-danger-subtle">High Congestion</span>
+        </div>
+      </div>
+      <div id="overviewMap" class="map-container"></div>
+    </div>
+  </div>
+  <div class="col-lg-4 d-flex flex-column gap-3">
+    <div class="amb-card p-3">
+      <h6 class="fw-semibold mb-2 small">Quick Role Consoles</h6>
+      <div class="d-grid gap-2">
+        <a href="/ambulance" class="console-tile">
+          <span class="small fw-medium"><i class="bi bi-truck-front me-2 text-danger"></i>Ambulance Driver</span>
+          <i class="bi bi-arrow-right text-muted small"></i>
+        </a>
+        <a href="/control-room" class="console-tile">
+          <span class="small fw-medium"><i class="bi bi-diagram-3 me-2 text-primary"></i>Traffic Command Room</span>
+          <i class="bi bi-arrow-right text-muted small"></i>
+        </a>
+        <a href="/junctions" class="console-tile">
+          <span class="small fw-medium"><i class="bi bi-stoplights me-2 text-warning"></i>Junction Signal Board</span>
+          <i class="bi bi-arrow-right text-muted small"></i>
+        </a>
+        <a href="/hospital" class="console-tile">
+          <span class="small fw-medium"><i class="bi bi-hospital me-2 text-success"></i>Hospital Notification Feed</span>
+          <i class="bi bi-arrow-right text-muted small"></i>
+        </a>
+      </div>
+    </div>
+
+    <div class="amb-card p-3 flex-grow-1 d-flex flex-column">
+      <h6 class="fw-semibold mb-2 small">Recent Live Events</h6>
+      <div id="ov-notifications" class="d-grid gap-2 small" style="max-height: 205px; overflow-y: auto;"></div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  const mapCtrl = window.AMBULINK_MAP.createMap("overviewMap", {{ map_center | tojson }}, {{ map_zoom }});
+
+  async function refreshOverview() {
+    try {
+      const [summaryRes, ambRes, jncRes, hospRes, emgRes, notifRes] = await Promise.all([
+        window.AMBULINK.api("/api/analytics/summary"),
+        window.AMBULINK.api("/api/ambulances"),
+        window.AMBULINK.api("/api/junctions"),
+        window.AMBULINK.api("/api/hospitals"),
+        window.AMBULINK.api("/api/emergency/active"),
+        window.AMBULINK.api("/api/notifications?limit=12"),
+      ]);
+
+      document.getElementById("ov-active-emg").textContent = summaryRes.summary.active_journeys || 0;
+      document.getElementById("ov-avail-amb").textContent = summaryRes.ambulances.available_ambulances || 0;
+      document.getElementById("ov-total-amb").textContent = `Total fleet: ${summaryRes.ambulances.total_ambulances || 0}`;
+      document.getElementById("ov-jnc-count").textContent = jncRes.junctions.length;
+      const activeJ = jncRes.junctions.filter((j) => j.signal_state !== "NORMAL").length;
+      document.getElementById("ov-jnc-active").textContent = `Priority active: ${activeJ}`;
+      document.getElementById("ov-time-saved").textContent = `${Math.round(summaryRes.summary.total_time_saved_sec || 0)}s`;
+
+      mapCtrl.renderHospitals(hospRes.hospitals);
+      mapCtrl.renderJunctions(jncRes.junctions);
+      mapCtrl.renderAmbulances(ambRes.ambulances);
+      mapCtrl.renderCorridors(emgRes.emergencies);
+
+      const notifBox = document.getElementById("ov-notifications");
+      notifBox.innerHTML = notifRes.notifications.length
+        ? notifRes.notifications
+            .map(
+              (n) => `
+          <div class="amb-subcard p-2">
+            <div class="fw-semibold" style="font-size: 0.78rem;">${window.AMBULINK.escapeHtml(n.title)}</div>
+            <div class="text-muted" style="font-size: 0.75rem;">${window.AMBULINK.escapeHtml(n.message)}</div>
+          </div>`
+            )
+            .join("")
+        : '<div class="text-muted">No recent events yet. Start an emergency from Ambulance Console.</div>';
+    } catch (err) {
+      console.error(err);
+    }
+  }
+
+  refreshOverview();
+  ["corridor_created", "corridor_update", "corridor_closed", "junction_update", "ambulance_location", "notification"].forEach((ev) => {
+    window.AMBULINK.on(ev, refreshOverview);
+  });
+})();
+</script>
+{% endblock %}

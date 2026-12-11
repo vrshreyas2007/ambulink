@@ -1,0 +1,160 @@
+{% extends "base.html" %}
+{% block title %}Analytics &amp; Reports – AMBULINK{% endblock %}
+{% block page_title %}Corridor Analytics &amp; Journey Reports{% endblock %}
+{% block content %}
+<div class="amb-card p-2 px-3 small text-muted mb-3" id="simDisclaimerBanner">
+  Loading baseline methodology...
+</div>
+
+<div class="row g-2 mb-3">
+  <div class="col-6 col-lg-2">
+    <div class="kpi-card"><div class="kpi-label">Total</div><div class="kpi-value mt-1" id="an-total">0</div></div>
+  </div>
+  <div class="col-6 col-lg-2">
+    <div class="kpi-card"><div class="kpi-label">Active</div><div class="kpi-value text-danger mt-1" id="an-active">0</div></div>
+  </div>
+  <div class="col-6 col-lg-2">
+    <div class="kpi-card"><div class="kpi-label">Completed</div><div class="kpi-value text-success mt-1" id="an-comp">0</div></div>
+  </div>
+  <div class="col-6 col-lg-2">
+    <div class="kpi-card"><div class="kpi-label">Avg Duration</div><div class="kpi-value mt-1" id="an-dur">0s</div></div>
+  </div>
+  <div class="col-6 col-lg-2">
+    <div class="kpi-card"><div class="kpi-label">Signal Saved</div><div class="kpi-value text-success mt-1" id="an-sig">0s</div></div>
+  </div>
+  <div class="col-6 col-lg-2">
+    <div class="kpi-card"><div class="kpi-label">Jnc / Switches</div><div class="kpi-value mt-1" id="an-jnc">0 / 0</div></div>
+  </div>
+</div>
+
+<div class="row g-3 mb-3">
+  <div class="col-lg-8">
+    <div class="amb-card p-3">
+      <h6 class="fw-semibold mb-2 small">Journey Duration vs. Simulated Baseline (s)</h6>
+      <canvas id="durationChart" height="90"></canvas>
+    </div>
+  </div>
+  <div class="col-lg-4">
+    <div class="amb-card p-3">
+      <h6 class="fw-semibold mb-2 small">Junction Congestion Distribution</h6>
+      <canvas id="congestionChart" height="175"></canvas>
+    </div>
+  </div>
+</div>
+
+<div class="amb-card p-3">
+  <h6 class="fw-semibold mb-2 small">Emergency Journey History</h6>
+  <div class="table-responsive" style="max-height: 210px; overflow-y: auto;">
+    <table class="table table-sm align-middle mb-0">
+      <thead>
+        <tr>
+          <th>Emergency ID</th>
+          <th>Ambulance</th>
+          <th>Hospital</th>
+          <th>Category</th>
+          <th>Status</th>
+          <th>Distance</th>
+          <th>Actual / Baseline</th>
+          <th>Saved</th>
+          <th>Report</th>
+        </tr>
+      </thead>
+      <tbody id="journeysBody"></tbody>
+    </table>
+  </div>
+</div>
+
+<div class="modal fade" id="reportModal" tabindex="-1">
+  <div class="modal-dialog modal-lg">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h6 class="modal-title fw-bold" id="reportModalTitle">Journey Performance Report</h6>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body small" id="reportModalBody"></div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  let durChart = null;
+  let congChart = null;
+
+  async function loadAnalytics() {
+    const res = await window.AMBULINK.api("/api/analytics/summary");
+    const s = res.summary;
+    document.getElementById("simDisclaimerBanner").innerHTML = `<i class="bi bi-info-circle me-1"></i> ${window.AMBULINK.escapeHtml(res.simulation_disclaimer)}`;
+    document.getElementById("an-total").textContent = s.total_journeys || 0;
+    document.getElementById("an-active").textContent = s.active_journeys || 0;
+    document.getElementById("an-comp").textContent = s.completed_journeys || 0;
+    document.getElementById("an-dur").textContent = `${Math.round(s.avg_journey_duration_sec || 0)}s`;
+    document.getElementById("an-sig").textContent = `${Math.round(s.avg_signal_wait_saved_sec || 0)}s`;
+    document.getElementById("an-jnc").textContent = `${s.total_junctions_activated || 0} / ${s.total_route_switches || 0}`;
+
+    const journeys = res.journeys || [];
+    document.getElementById("journeysBody").innerHTML = journeys.map((j) => `
+      <tr>
+        <td class="fw-bold font-mono">${j.emergency_code}</td>
+        <td class="font-mono">${j.vehicle_number}</td>
+        <td>${j.hospital_name}</td>
+        <td>${j.emergency_category}</td>
+        <td><span class="badge ${j.status === 'COMPLETED' ? 'bg-success' : (j.status === 'ACTIVE' ? 'bg-danger' : 'bg-secondary')}">${j.status}</span></td>
+        <td class="font-mono">${(j.distance_meters / 1000).toFixed(2)} km</td>
+        <td class="font-mono">${j.actual_duration_sec ? Math.round(j.actual_duration_sec) + 's' : 'In Progress'} / ${Math.round(j.baseline_duration_sec)}s</td>
+        <td class="fw-bold font-mono text-success">${Math.round(j.estimated_time_saved_sec || 0)}s</td>
+        <td><button class="btn btn-xs btn-outline-dark" onclick="inspectReport(${j.id})">Inspect</button></td>
+      </tr>
+    `).join("");
+
+    const completed = journeys.filter((j) => j.status === "COMPLETED").slice(0, 8).reverse();
+    if (durChart) durChart.destroy();
+    durChart = new Chart(document.getElementById("durationChart"), {
+      type: "bar",
+      data: {
+        labels: completed.map((j) => j.emergency_code),
+        datasets: [
+          { label: "Corridor Duration (s)", data: completed.map((j) => j.actual_duration_sec), backgroundColor: "#0f172a", borderRadius: 4 },
+          { label: "Simulated Baseline (s)", data: completed.map((j) => j.baseline_duration_sec), backgroundColor: "#cbd5e1", borderRadius: 4 },
+        ],
+      },
+    });
+
+    const dist = res.congestion_distribution || [];
+    if (congChart) congChart.destroy();
+    congChart = new Chart(document.getElementById("congestionChart"), {
+      type: "doughnut",
+      data: {
+        labels: dist.map((d) => d.congestion_level),
+        datasets: [{ data: dist.map((d) => d.count), backgroundColor: ["#10b981", "#eab308", "#f97316", "#ef4444"], borderWidth: 0 }],
+      },
+      options: { plugins: { legend: { position: "bottom" } } },
+    });
+  }
+
+  window.inspectReport = async function (id) {
+    const res = await window.AMBULINK.api(`/api/analytics/report/${id}`);
+    const r = res.report;
+    const e = r.emergency;
+    document.getElementById("reportModalTitle").textContent = `Report: ${e.emergency_code}`;
+    document.getElementById("reportModalBody").innerHTML = `
+      <p><b>Ambulance:</b> ${e.vehicle_number} (${e.driver_name}) &bull; <b>Hospital:</b> ${e.hospital_name}</p>
+      <p><b>Corridor:</b> ${e.selected_route_name} (${e.route_source}) &bull; <b>Distance:</b> ${(e.distance_meters/1000).toFixed(2)} km</p>
+      <p><b>Time Saved (vs. Simulated Baseline):</b> ${Math.round(e.estimated_time_saved_sec || 0)}s &bull; <b>Telemetry Points:</b> ${r.telemetry_points_recorded}</p>
+      <div class="alert alert-light border small">${r.baseline_methodology}</div>
+      <h6 class="fw-bold">Corridor Junctions (${(e.corridor_junctions || []).length})</h6>
+      <ul>${(e.corridor_junctions || []).map((cj) => `<li>${cj.sequence_order}. ${cj.junction_name} (${cj.approach_direction}) — <b>${cj.status}</b></li>`).join("")}</ul>
+      <h6 class="fw-bold">Signal Transition Logs (${(r.signal_logs || []).length})</h6>
+      <div style="max-height: 200px; overflow-y: auto;">
+        ${(r.signal_logs || []).map((l) => `<div><code>${l.junction_code}</code> ${l.previous_state} &rarr; ${l.new_state} (${l.reason})</div>`).join("") || 'No signal logs'}
+      </div>
+    `;
+    new bootstrap.Modal(document.getElementById("reportModal")).show();
+  };
+
+  loadAnalytics();
+})();
+</script>
+{% endblock %}
