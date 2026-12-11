@@ -44,6 +44,7 @@
             <span class="badge bg-danger">P${e.clinical_priority} ${e.emergency_category}</span>
           </div>
           <div class="small text-muted mb-2">${e.selected_route_name} &rarr; ${e.hospital_name} | ETA: <b class="font-mono text-dark">${window.AMBULINK.formatEta(e.estimated_duration_sec)}</b></div>
+          ${e.patient_from_location ? `<div class="small text-muted mb-2"><b>From:</b> ${window.AMBULINK.escapeHtml(e.patient_from_location)} &rarr; <b>To:</b> ${window.AMBULINK.escapeHtml(e.hospital_to_location || e.hospital_name)}</div>` : ''}
           <div class="d-flex flex-wrap gap-2">
             ${(e.corridor_junctions || []).map((cj) => `
               <div class="px-2 py-1 rounded border bg-white small">

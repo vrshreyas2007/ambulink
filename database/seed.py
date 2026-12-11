@@ -146,28 +146,34 @@ def seed_database(db_path: Optional[str] = None) -> None:
                     users,
                 )
 
-            # 4. Junctions (10 interconnected Bengaluru demonstration junctions)
-            existing_jnc = cur.execute("SELECT COUNT(*) FROM junctions").fetchone()[0]
-            if existing_jnc == 0:
-                junctions = [
-                    ("JNC-MG", "MG Road - Brigade Rd Junction (Demo)", 12.9746, 77.6077, "Brigade Rd (N-S)", "MG Road (E-W)", "MEDIUM"),
-                    ("JNC-TRN", "Trinity Circle Junction (Demo)", 12.9729, 77.6197, "Kensington Rd (N-S)", "MG Road (E-W)", "LOW"),
-                    ("JNC-IND", "Indiranagar 100ft Rd Junction (Demo)", 12.9718, 77.6412, "100 Feet Rd (N-S)", "CMH Rd (E-W)", "MEDIUM"),
-                    ("JNC-DOM", "Domlur Flyover Junction (Demo)", 12.9610, 77.6387, "Inner Ring Rd (N-S)", "Old Airport Rd (E-W)", "LOW"),
-                    ("JNC-RCH", "Richmond Circle Junction (Demo)", 12.9655, 77.5993, "RRMR Rd (N-S)", "Richmond Rd (E-W)", "MEDIUM"),
-                    ("JNC-EJP", "Ejipura Signal Junction (Demo)", 12.9447, 77.6242, "Inner Ring Rd (N-S)", "Ejipura Main Rd (E-W)", "HIGH"),
-                    ("JNC-KRM", "Koramangala Sony World Junction (Demo)", 12.9362, 77.6267, "80 Feet Rd (N-S)", "100 Feet Rd (E-W)", "LOW"),
-                    ("JNC-WTR", "Koramangala Water Tank Junction (Demo)", 12.9336, 77.6143, "Sarjapur Rd (N-S)", "80 Feet Rd (E-W)", "LOW"),
-                    ("JNC-DYR", "Dairy Circle Junction (Demo)", 12.9388, 77.6004, "Bannerghatta Rd (N-S)", "Hosur Link Rd (E-W)", "MEDIUM"),
-                    ("JNC-JYN", "Jayanagar 4th Block Junction (Demo)", 12.9255, 77.5877, "11th Main Rd (N-S)", "32nd Cross Rd (E-W)", "LOW"),
-                ]
-                cur.executemany(
-                    """
-                    INSERT INTO junctions (code, name, lat, lng, road_axis_ns, road_axis_ew, congestion_level)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    junctions,
-                )
+            # 4. Junctions (18 interconnected Bengaluru demonstration junctions)
+            all_junctions = [
+                ("JNC-MG", "MG Road - Brigade Rd Junction (Demo)", 12.9746, 77.6077, "Brigade Rd (N-S)", "MG Road (E-W)", "MEDIUM"),
+                ("JNC-TRN", "Trinity Circle Junction (Demo)", 12.9729, 77.6197, "Kensington Rd (N-S)", "MG Road (E-W)", "LOW"),
+                ("JNC-IND", "Indiranagar 100ft Rd Junction (Demo)", 12.9718, 77.6412, "100 Feet Rd (N-S)", "CMH Rd (E-W)", "MEDIUM"),
+                ("JNC-DOM", "Domlur Flyover Junction (Demo)", 12.9610, 77.6387, "Inner Ring Rd (N-S)", "Old Airport Rd (E-W)", "LOW"),
+                ("JNC-RCH", "Richmond Circle Junction (Demo)", 12.9655, 77.5993, "RRMR Rd (N-S)", "Richmond Rd (E-W)", "MEDIUM"),
+                ("JNC-EJP", "Ejipura Signal Junction (Demo)", 12.9447, 77.6242, "Inner Ring Rd (N-S)", "Ejipura Main Rd (E-W)", "HIGH"),
+                ("JNC-KRM", "Koramangala Sony World Junction (Demo)", 12.9362, 77.6267, "80 Feet Rd (N-S)", "100 Feet Rd (E-W)", "LOW"),
+                ("JNC-WTR", "Koramangala Water Tank Junction (Demo)", 12.9336, 77.6143, "Sarjapur Rd (N-S)", "80 Feet Rd (E-W)", "LOW"),
+                ("JNC-DYR", "Dairy Circle Junction (Demo)", 12.9388, 77.6004, "Bannerghatta Rd (N-S)", "Hosur Link Rd (E-W)", "MEDIUM"),
+                ("JNC-JYN", "Jayanagar 4th Block Junction (Demo)", 12.9255, 77.5877, "11th Main Rd (N-S)", "32nd Cross Rd (E-W)", "LOW"),
+                ("JNC-BSK", "Banashankari Ring Rd Junction (Demo)", 12.9250, 77.5658, "Kanakapura Rd (N-S)", "Outer Ring Rd (E-W)", "LOW"),
+                ("JNC-LBG", "Lalbagh South End Circle (Demo)", 12.9365, 77.5802, "RV Road (N-S)", "South End Rd (E-W)", "MEDIUM"),
+                ("JNC-BSV", "Basavanagudi Bull Temple Junction (Demo)", 12.9422, 77.5685, "Bull Temple Rd (N-S)", "DVG Rd (E-W)", "LOW"),
+                ("JNC-SHN", "Shantinagar Double Rd Junction (Demo)", 12.9562, 77.5935, "KH Double Rd (N-S)", "Langford Rd (E-W)", "MEDIUM"),
+                ("JNC-SLK", "Silk Board Flyover Junction (Demo)", 12.9176, 77.6227, "Hosur Rd (N-S)", "Outer Ring Rd (E-W)", "HIGH"),
+                ("JNC-HSR", "HSR Agara Flyover Junction (Demo)", 12.9228, 77.6418, "Sarjapur Rd (N-S)", "Outer Ring Rd (E-W)", "MEDIUM"),
+                ("JNC-HAL", "HAL Old Airport Rd Junction (Demo)", 12.9598, 77.6490, "Wind Tunnel Rd (N-S)", "Old Airport Rd (E-W)", "LOW"),
+                ("JNC-ULS", "Ulsoor Lake Murphy Rd Junction (Demo)", 12.9788, 77.6285, "Kensington Rd (N-S)", "Old Madras Rd (E-W)", "LOW"),
+            ]
+            cur.executemany(
+                """
+                INSERT OR IGNORE INTO junctions (code, name, lat, lng, road_axis_ns, road_axis_ew, congestion_level)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                all_junctions,
+            )
 
             # 5. Traffic records (at least two clear congestion scenarios)
             existing_tr = cur.execute("SELECT COUNT(*) FROM traffic_records").fetchone()[0]

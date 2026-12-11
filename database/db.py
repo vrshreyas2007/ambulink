@@ -28,6 +28,27 @@ def init_db(db_path: Optional[str] = None) -> None:
         conn = get_db(db_path)
         try:
             conn.executescript(schema_sql)
+            # Idempotent column migrations for existing databases
+            existing_cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(emergency_sessions)").fetchall()
+            }
+            new_columns = [
+                ("patient_from_location", "TEXT NULL"),
+                ("patient_pickup_lat", "REAL NULL"),
+                ("patient_pickup_lng", "REAL NULL"),
+                ("hospital_to_location", "TEXT NULL"),
+                ("hospital_dest_lat", "REAL NULL"),
+                ("hospital_dest_lng", "REAL NULL"),
+                ("trip_waypoints_json", "TEXT NULL"),
+                ("leg1_distance_meters", "REAL NULL"),
+                ("leg1_duration_sec", "REAL NULL"),
+                ("leg2_distance_meters", "REAL NULL"),
+                ("leg2_duration_sec", "REAL NULL"),
+            ]
+            for col_name, col_def in new_columns:
+                if col_name not in existing_cols:
+                    conn.execute(f"ALTER TABLE emergency_sessions ADD COLUMN {col_name} {col_def}")
             conn.commit()
         finally:
             conn.close()

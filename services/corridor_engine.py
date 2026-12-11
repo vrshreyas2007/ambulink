@@ -9,7 +9,7 @@ from config import Config
 from database.db import execute_db, query_all, query_one
 from services.notification_service import NotificationService
 from services.priority_manager import PriorityManager
-from services.route_engine import RouteEngine, compute_bearing, haversine_meters
+from services.route_engine import RouteEngine, RoutePlanningError, compute_bearing, haversine_meters, validate_coords
 from services.signal_controller import SignalController
 
 
@@ -32,25 +32,128 @@ class CorridorEngine:
         self.signal_controller = SignalController(notifier=self.notifier, db_path=db_path)
         self.priority_manager = PriorityManager(notifier=self.notifier, db_path=db_path)
 
+    def plan_two_leg_routes(
+        self,
+        *,
+        ambulance_id: Optional[int] = None,
+        origin_lat: Any = None,
+        origin_lng: Any = None,
+        patient_from_location: Optional[str] = None,
+        patient_pickup_lat: Any = None,
+        patient_pickup_lng: Any = None,
+        hospital_id: Optional[int] = None,
+        hospital_to_location: Optional[str] = None,
+        force_routing_fallback: Optional[bool] = None,
+    ) -> dict[str, Any]:
+        """Preview a two-leg route: ambulance -> patient pickup -> nearest (or specified) hospital."""
+        try:
+            selected_amb = None
+            auto_selected_amb = False
+            evaluated_ambulances: list[dict[str, Any]] = []
+            leg1_pack_override = None
+
+            if origin_lat is not None or origin_lng is not None:
+                o_lat, o_lng = validate_coords(origin_lat, origin_lng, label="Ambulance current position")
+            elif ambulance_id is not None:
+                selected_amb = query_one("SELECT * FROM ambulances WHERE id = ?", (int(ambulance_id),), db_path=self.db_path)
+                if not selected_amb:
+                    return {"ok": False, "error": "Ambulance not found.", "status_code": 404}
+                o_lat, o_lng = validate_coords(
+                    selected_amb.get("current_lat"),
+                    selected_amb.get("current_lng"),
+                    label=f"Ambulance {selected_amb['vehicle_number']} current position",
+                )
+            else:
+                ambulances = query_all("SELECT * FROM ambulances ORDER BY id ASC", db_path=self.db_path)
+                selected_amb, leg1_pack_override, eval_amb_list = self.route_engine.find_nearest_ambulance(
+                    patient_pickup_lat,
+                    patient_pickup_lng,
+                    ambulances,
+                    speed_kmph=Config.DEFAULT_AMBULANCE_SPEED_KMPH,
+                    force_fallback=force_routing_fallback,
+                )
+                o_lat = float(selected_amb["current_lat"])
+                o_lng = float(selected_amb["current_lng"])
+                auto_selected_amb = True
+                evaluated_ambulances = [
+                    {
+                        "ambulance_id": item["ambulance"]["id"],
+                        "vehicle_number": item["ambulance"]["vehicle_number"],
+                        "route_distance_meters": item["route_distance_meters"],
+                        "route_duration_sec": item["route_duration_sec"],
+                        "straight_distance_meters": item["straight_distance_meters"],
+                    }
+                    for item in eval_amb_list
+                ]
+
+            hospitals = query_all("SELECT * FROM hospitals ORDER BY id ASC", db_path=self.db_path)
+            pack = self.route_engine.plan_two_leg_route(
+                o_lat,
+                o_lng,
+                patient_pickup_lat,
+                patient_pickup_lng,
+                hospitals,
+                hospital_id=int(hospital_id) if hospital_id is not None else None,
+                patient_from_location=patient_from_location,
+                hospital_to_location=hospital_to_location,
+                speed_kmph=Config.DEFAULT_AMBULANCE_SPEED_KMPH,
+                force_fallback=force_routing_fallback,
+                leg1_pack_override=leg1_pack_override,
+            )
+            return {
+                "ok": True,
+                "ambulance": selected_amb,
+                "nearest_ambulance_auto_selected": auto_selected_amb,
+                "evaluated_ambulances": evaluated_ambulances,
+                **pack,
+            }
+        except RoutePlanningError as exc:
+            return {"ok": False, "error": exc.message, "status_code": exc.status_code}
+
     def start_emergency(
         self,
         *,
-        ambulance_id: int,
-        hospital_id: int,
+        ambulance_id: Optional[int] = None,
+        hospital_id: Optional[int] = None,
         emergency_category: str = "CRITICAL_CARDIAC",
         driver_user_id: Optional[int] = None,
         selected_route_id: Optional[str] = None,
         origin_lat: Optional[float] = None,
         origin_lng: Optional[float] = None,
+        two_leg: bool = False,
+        patient_from_location: Optional[str] = None,
+        patient_pickup_lat: Optional[float] = None,
+        patient_pickup_lng: Optional[float] = None,
+        hospital_to_location: Optional[str] = None,
         force_routing_fallback: Optional[bool] = None,
     ) -> dict[str, Any]:
-        ambulance = query_one("SELECT * FROM ambulances WHERE id = ?", (ambulance_id,), db_path=self.db_path)
-        if not ambulance:
-            return {"ok": False, "error": "Ambulance not found.", "status_code": 404}
+        is_two_leg = bool(
+            two_leg
+            or patient_pickup_lat is not None
+            or patient_pickup_lng is not None
+            or patient_from_location is not None
+            or hospital_id is None
+            or ambulance_id is None
+        )
 
-        hospital = query_one("SELECT * FROM hospitals WHERE id = ?", (hospital_id,), db_path=self.db_path)
-        if not hospital:
-            return {"ok": False, "error": "Hospital not found.", "status_code": 404}
+        leg1_pack_override = None
+        if ambulance_id is None:
+            ambulances = query_all("SELECT * FROM ambulances ORDER BY id ASC", db_path=self.db_path)
+            try:
+                ambulance, leg1_pack_override, _ = self.route_engine.find_nearest_ambulance(
+                    patient_pickup_lat,
+                    patient_pickup_lng,
+                    ambulances,
+                    speed_kmph=Config.DEFAULT_AMBULANCE_SPEED_KMPH,
+                    force_fallback=force_routing_fallback,
+                )
+            except RoutePlanningError as exc:
+                return {"ok": False, "error": exc.message, "status_code": exc.status_code}
+            ambulance_id = int(ambulance["id"])
+        else:
+            ambulance = query_one("SELECT * FROM ambulances WHERE id = ?", (ambulance_id,), db_path=self.db_path)
+            if not ambulance:
+                return {"ok": False, "error": "Ambulance not found.", "status_code": 404}
 
         # Guard against duplicate active emergency request for the same ambulance
         existing = query_one(
@@ -67,24 +170,110 @@ class CorridorEngine:
                 "status_code": 409,
             }
 
-        start_lat = float(origin_lat if origin_lat is not None else ambulance["current_lat"])
-        start_lng = float(origin_lng if origin_lng is not None else ambulance["current_lng"])
+        raw_start_lat = origin_lat if origin_lat is not None else ambulance.get("current_lat")
+        raw_start_lng = origin_lng if origin_lng is not None else ambulance.get("current_lng")
+        try:
+            start_lat, start_lng = validate_coords(
+                raw_start_lat,
+                raw_start_lng,
+                label=f"Ambulance {ambulance['vehicle_number']} current position",
+            )
+        except RoutePlanningError as exc:
+            return {"ok": False, "error": exc.message, "status_code": exc.status_code}
 
-        route_pack = self.route_engine.calculate_routes(
-            start_lat,
-            start_lng,
-            hospital["lat"],
-            hospital["lng"],
-            hospital_name=hospital["name"],
-            speed_kmph=Config.DEFAULT_AMBULANCE_SPEED_KMPH,
-            force_fallback=force_routing_fallback,
-        )
+        if is_two_leg:
+            hospitals = query_all("SELECT * FROM hospitals ORDER BY id ASC", db_path=self.db_path)
+            try:
+                route_pack = self.route_engine.plan_two_leg_route(
+                    start_lat,
+                    start_lng,
+                    patient_pickup_lat,
+                    patient_pickup_lng,
+                    hospitals,
+                    hospital_id=int(hospital_id) if hospital_id is not None else None,
+                    patient_from_location=patient_from_location,
+                    hospital_to_location=hospital_to_location,
+                    speed_kmph=Config.DEFAULT_AMBULANCE_SPEED_KMPH,
+                    force_fallback=force_routing_fallback,
+                    leg1_pack_override=leg1_pack_override,
+                )
+            except RoutePlanningError as exc:
+                return {"ok": False, "error": exc.message, "status_code": exc.status_code}
+
+            hospital = route_pack["hospital"]
+            hospital_id = int(hospital["id"])
+            stored_from_loc = route_pack["patient_from_location"]
+            stored_pickup_lat = route_pack["patient_pickup_lat"]
+            stored_pickup_lng = route_pack["patient_pickup_lng"]
+            stored_to_loc = route_pack["hospital_to_location"]
+            stored_dest_lat = route_pack["hospital_dest_lat"]
+            stored_dest_lng = route_pack["hospital_dest_lng"]
+        else:
+            hospital = query_one("SELECT * FROM hospitals WHERE id = ?", (hospital_id,), db_path=self.db_path)
+            if not hospital:
+                return {"ok": False, "error": "Hospital not found.", "status_code": 404}
+            try:
+                h_lat, h_lng = self.route_engine.validate_hospital_coords(hospital)
+            except RoutePlanningError as exc:
+                return {"ok": False, "error": exc.message, "status_code": exc.status_code}
+
+            route_pack = self.route_engine.calculate_routes(
+                start_lat,
+                start_lng,
+                h_lat,
+                h_lng,
+                hospital_name=hospital["name"],
+                speed_kmph=Config.DEFAULT_AMBULANCE_SPEED_KMPH,
+                force_fallback=force_routing_fallback,
+            )
+            stored_from_loc = None
+            stored_pickup_lat = None
+            stored_pickup_lng = None
+            stored_to_loc = (hospital_to_location or "").strip() or (
+                f"{hospital['name']} — {hospital['address']}" if hospital.get("address") else hospital["name"]
+            )
+            stored_dest_lat = h_lat
+            stored_dest_lng = h_lng
+
         routes = route_pack["routes"]
         if not routes:
-            return {"ok": False, "error": "Unable to calculate any route to destination.", "status_code": 500}
+            return {"ok": False, "error": "Unable to calculate any route to destination.", "status_code": 422}
 
         chosen = next((r for r in routes if r["route_id"] == selected_route_id), routes[0])
         alternatives = [r for r in routes if r["route_id"] != chosen["route_id"]]
+
+        if is_two_leg:
+            trip_waypoints = chosen.get("trip_waypoints") or route_pack.get("trip_waypoints") or []
+            leg1_dist = (chosen.get("leg_1") or route_pack.get("leg_1") or {}).get("distance_meters")
+            leg1_dur = (chosen.get("leg_1") or route_pack.get("leg_1") or {}).get("duration_sec")
+            leg2_dist = (chosen.get("leg_2") or route_pack.get("leg_2") or {}).get("distance_meters")
+            leg2_dur = (chosen.get("leg_2") or route_pack.get("leg_2") or {}).get("duration_sec")
+        else:
+            coords = chosen.get("geojson", {}).get("coordinates", [])
+            trip_waypoints = [
+                {
+                    "sequence": 1,
+                    "role": "AMBULANCE_ORIGIN",
+                    "label": "Ambulance Current Position",
+                    "lat": start_lat,
+                    "lng": start_lng,
+                    "vertex_index": 0,
+                },
+                {
+                    "sequence": 2,
+                    "role": "NEAREST_HOSPITAL",
+                    "label": stored_to_loc,
+                    "hospital_id": hospital["id"],
+                    "hospital_code": hospital.get("code"),
+                    "lat": stored_dest_lat,
+                    "lng": stored_dest_lng,
+                    "vertex_index": max(0, len(coords) - 1),
+                },
+            ]
+            leg1_dist = None
+            leg1_dur = None
+            leg2_dist = None
+            leg2_dur = None
 
         emergency_code = f"EMG-{datetime.now().strftime('%Y%m%d')}-{uuid.uuid4().hex[:6].upper()}"
         clinical_priority = Config.EMERGENCY_PRIORITIES.get(emergency_category, 3)
@@ -101,10 +290,14 @@ class CorridorEngine:
             INSERT INTO emergency_sessions (
                 emergency_code, ambulance_id, hospital_id, driver_user_id, emergency_category,
                 clinical_priority, status, corridor_status, origin_lat, origin_lng,
+                patient_from_location, patient_pickup_lat, patient_pickup_lng,
+                hospital_to_location, hospital_dest_lat, hospital_dest_lng,
+                trip_waypoints_json, leg1_distance_meters, leg1_duration_sec,
+                leg2_distance_meters, leg2_duration_sec,
                 selected_route_id, selected_route_name, route_source, route_geojson,
                 alternative_routes_json, distance_meters, estimated_duration_sec,
                 baseline_duration_sec, estimated_time_saved_sec, signal_wait_saved_sec
-            ) VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', 'ACTIVE', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', 'ACTIVE', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 emergency_code,
@@ -115,6 +308,17 @@ class CorridorEngine:
                 clinical_priority,
                 start_lat,
                 start_lng,
+                stored_from_loc,
+                stored_pickup_lat,
+                stored_pickup_lng,
+                stored_to_loc,
+                stored_dest_lat,
+                stored_dest_lng,
+                json.dumps(trip_waypoints),
+                leg1_dist,
+                leg1_dur,
+                leg2_dist,
+                leg2_dur,
                 chosen["route_id"],
                 chosen["name"],
                 chosen["source"],
@@ -334,17 +538,37 @@ class CorridorEngine:
 
         geojson = json.loads(active["route_geojson"])
         coords = geojson.get("coordinates", [])
-        at_final_waypoint = bool(coords) and int(active["progress_index"] + (step_vertices if advance_simulation_step else 0)) >= len(coords) - 1
+        next_idx = int(active["progress_index"] + (step_vertices if advance_simulation_step else 0))
+        at_final_waypoint = bool(coords) and next_idx >= len(coords) - 1
+        if coords:
+            remaining_route_m = self._route_distance_between(coords, min(next_idx, len(coords) - 1), len(coords) - 1)
+            if remaining_route_m > 0:
+                eta_hosp_sec = round(remaining_route_m / max(spd / 3.6, 5.0), 1)
+
+        # In a two-leg trip, do not treat passing near the hospital during Leg 1 as final arrival
+        trip_wps = json.loads(active["trip_waypoints_json"]) if active.get("trip_waypoints_json") else []
+        pickup_wp = next((w for w in trip_wps if w.get("role") == "PATIENT_PICKUP"), None)
+        pickup_completed = True
+        if pickup_wp is not None:
+            pickup_idx = int(pickup_wp.get("vertex_index", 0))
+            if advance_simulation_step:
+                pickup_completed = next_idx >= pickup_idx
+            elif active.get("patient_pickup_lat") is not None and active.get("patient_pickup_lng") is not None:
+                # For live GPS, require either progress past pickup or proximity not prematurely triggering on start
+                pickup_completed = next_idx >= pickup_idx or (
+                    haversine_meters(new_lat, new_lng, active["patient_pickup_lat"], active["patient_pickup_lng"]) > dist_to_hosp
+                    and int(active["progress_index"]) > 0
+                )
 
         # Approaching hospital alert (< 600m)
-        if 150 < dist_to_hosp <= 600:
+        if pickup_completed and 150 < dist_to_hosp <= 600:
             self.notifier.emit(
                 "hospital_eta_update",
                 {"emergency_id": active["id"], "eta_sec": eta_hosp_sec, "status": "APPROACHING"},
                 room=f"hospital_{hospital['id']}",
             )
 
-        if dist_to_hosp <= Config.HOSPITAL_ARRIVAL_THRESHOLD_M or (advance_simulation_step and at_final_waypoint):
+        if (pickup_completed and dist_to_hosp <= Config.HOSPITAL_ARRIVAL_THRESHOLD_M) or (advance_simulation_step and at_final_waypoint):
             return self.complete_emergency(active["id"], auto_arrived=True)
 
         execute_db(
@@ -802,6 +1026,145 @@ class CorridorEngine:
         self.notifier.emit("corridor_closed", {"emergency": detail, "cancelled": True})
         return {"ok": True, "emergency": detail}
 
+    def update_emergency_locations(
+        self,
+        emergency_id: int,
+        *,
+        patient_from_location: Optional[str] = None,
+        patient_pickup_lat: Any = None,
+        patient_pickup_lng: Any = None,
+        hospital_id: Optional[int] = None,
+        hospital_to_location: Optional[str] = None,
+        auto_nearest_hospital: bool = False,
+        force_routing_fallback: Optional[bool] = None,
+    ) -> dict[str, Any]:
+        """Edit stored patient 'from location' and/or hospital 'to location' and recompute the two-leg route."""
+        emg = query_one("SELECT * FROM emergency_sessions WHERE id = ?", (emergency_id,), db_path=self.db_path)
+        if not emg:
+            return {"ok": False, "error": "Emergency session not found.", "status_code": 404}
+        if emg["status"] != "ACTIVE":
+            return {"ok": False, "error": f"Cannot edit locations on {emg['status']} emergency.", "status_code": 409}
+
+        amb = query_one("SELECT * FROM ambulances WHERE id = ?", (emg["ambulance_id"],), db_path=self.db_path)
+        if not amb:
+            return {"ok": False, "error": "Ambulance not found.", "status_code": 404}
+
+        new_pickup_lat = patient_pickup_lat if patient_pickup_lat is not None else emg.get("patient_pickup_lat")
+        new_pickup_lng = patient_pickup_lng if patient_pickup_lng is not None else emg.get("patient_pickup_lng")
+        new_from_loc = patient_from_location if patient_from_location is not None else emg.get("patient_from_location")
+        target_hospital_id = None if auto_nearest_hospital else (int(hospital_id) if hospital_id is not None else emg["hospital_id"])
+        new_to_loc = hospital_to_location if hospital_to_location is not None else (
+            None if (auto_nearest_hospital or (hospital_id is not None and int(hospital_id) != emg["hospital_id"])) else emg.get("hospital_to_location")
+        )
+
+        try:
+            o_lat, o_lng = validate_coords(
+                amb.get("current_lat"),
+                amb.get("current_lng"),
+                label=f"Ambulance {amb['vehicle_number']} current position",
+            )
+            hospitals = query_all("SELECT * FROM hospitals ORDER BY id ASC", db_path=self.db_path)
+            pack = self.route_engine.plan_two_leg_route(
+                o_lat,
+                o_lng,
+                new_pickup_lat,
+                new_pickup_lng,
+                hospitals,
+                hospital_id=target_hospital_id,
+                patient_from_location=new_from_loc,
+                hospital_to_location=new_to_loc,
+                speed_kmph=Config.DEFAULT_AMBULANCE_SPEED_KMPH,
+                force_fallback=force_routing_fallback,
+            )
+        except RoutePlanningError as exc:
+            return {"ok": False, "error": exc.message, "status_code": exc.status_code}
+
+        chosen = pack["recommended_route"]
+        alternatives = [r for r in pack["routes"] if r["route_id"] != chosen["route_id"]]
+        hosp = pack["hospital"]
+
+        execute_db(
+            """
+            UPDATE corridor_junctions
+            SET status = 'CANCELLED', updated_at = datetime('now')
+            WHERE emergency_id = ? AND status NOT IN ('PASSED', 'CANCELLED')
+            """,
+            (emergency_id,),
+            db_path=self.db_path,
+        )
+        self.signal_controller.release_emergency_junctions(emergency_id, emg["ambulance_id"])
+
+        distance_m = float(chosen["distance_meters"])
+        est_duration_sec = float(chosen["duration_sec"])
+        baseline_duration_sec = round(
+            distance_m / (Config.BASELINE_AMBULANCE_SPEED_KMPH / 3.6) + len(chosen["junctions"]) * 28.0, 1
+        )
+        est_saved_sec = max(0.0, round(baseline_duration_sec - est_duration_sec, 1))
+
+        execute_db(
+            """
+            UPDATE emergency_sessions
+            SET hospital_id = ?,
+                patient_from_location = ?,
+                patient_pickup_lat = ?,
+                patient_pickup_lng = ?,
+                hospital_to_location = ?,
+                hospital_dest_lat = ?,
+                hospital_dest_lng = ?,
+                trip_waypoints_json = ?,
+                leg1_distance_meters = ?,
+                leg1_duration_sec = ?,
+                leg2_distance_meters = ?,
+                leg2_duration_sec = ?,
+                selected_route_id = ?,
+                selected_route_name = ?,
+                route_source = ?,
+                route_geojson = ?,
+                alternative_routes_json = ?,
+                distance_meters = ?,
+                estimated_duration_sec = ?,
+                baseline_duration_sec = ?,
+                estimated_time_saved_sec = ?,
+                progress_index = 0,
+                corridor_status = 'ACTIVE',
+                congestion_alert_active = 0,
+                recommended_alt_route_json = NULL
+            WHERE id = ?
+            """,
+            (
+                hosp["id"],
+                pack["patient_from_location"],
+                pack["patient_pickup_lat"],
+                pack["patient_pickup_lng"],
+                pack["hospital_to_location"],
+                pack["hospital_dest_lat"],
+                pack["hospital_dest_lng"],
+                json.dumps(pack["trip_waypoints"]),
+                pack["leg_1"]["distance_meters"],
+                pack["leg_1"]["duration_sec"],
+                pack["leg_2"]["distance_meters"],
+                pack["leg_2"]["duration_sec"],
+                chosen["route_id"],
+                chosen["name"],
+                chosen["source"],
+                json.dumps(chosen["geojson"]),
+                json.dumps(alternatives),
+                distance_m,
+                est_duration_sec,
+                baseline_duration_sec,
+                est_saved_sec,
+                emergency_id,
+            ),
+            db_path=self.db_path,
+        )
+
+        self._populate_corridor_junctions(emergency_id, chosen["junctions"])
+        self._evaluate_junction_states(emergency_id)
+
+        detail = self.get_emergency_detail(emergency_id)
+        self.notifier.emit("corridor_update", {"emergency": detail})
+        return {"ok": True, "emergency": detail, "routes": pack["routes"]}
+
     def get_emergency_detail(self, emergency_id: int) -> Optional[dict[str, Any]]:
         emg = query_one(
             """
@@ -822,6 +1185,7 @@ class CorridorEngine:
 
         emg["route_geojson_obj"] = json.loads(emg["route_geojson"])
         emg["alternative_routes"] = json.loads(emg["alternative_routes_json"] or "[]")
+        emg["trip_waypoints"] = json.loads(emg["trip_waypoints_json"]) if emg.get("trip_waypoints_json") else []
         emg["recommended_alt_route"] = (
             json.loads(emg["recommended_alt_route_json"]) if emg["recommended_alt_route_json"] else None
         )

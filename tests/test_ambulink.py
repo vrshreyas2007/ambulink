@@ -320,3 +320,308 @@ def test_12_edge_cases_gps_loss_duplicates_rbac_and_cancel(app_ctx):
     assert good_cancel.get_json()["emergency"]["status"] == "CANCELLED"
     non_normal = query_all("SELECT id FROM junctions WHERE signal_state != 'NORMAL'", db_path=db_path)
     assert len(non_normal) == 0
+
+
+def test_13_two_leg_route_explicit_fields_edit_and_reuse(app_ctx):
+    """Covers two-leg route sequence, explicit stored from/to fields, editing, and reuse."""
+    app, _ = app_ctx
+    client = app.test_client()
+    login_as(client, "driver1", "driver123")
+
+    # Preview two-leg route from AMB-BLR-101 -> Indiranagar pickup -> nearest hospital
+    prev = client.post(
+        "/api/emergency/two-leg-preview",
+        json={
+            "ambulance_id": 1,
+            "patient_from_location": "Indiranagar 100ft Rd Metro",
+            "patient_pickup_lat": 12.9718,
+            "patient_pickup_lng": 77.6412,
+            "force_fallback": True,
+        },
+    )
+    assert prev.status_code == 200
+    pdata = prev.get_json()
+    assert pdata["two_leg"] is True
+    assert pdata["nearest_hospital_auto_selected"] is True
+    assert pdata["hospital"]["code"] == "HOSP-MNP"
+    assert pdata["patient_from_location"] == "Indiranagar 100ft Rd Metro"
+    assert "Manipal Hospital" in pdata["hospital_to_location"]
+
+    wps = pdata["trip_waypoints"]
+    assert [w["role"] for w in wps] == ["AMBULANCE_ORIGIN", "PATIENT_PICKUP", "NEAREST_HOSPITAL"]
+    assert 0 < wps[1]["vertex_index"] < wps[2]["vertex_index"]
+    assert pdata["leg_1"]["distance_meters"] > 0
+    assert pdata["leg_2"]["distance_meters"] > 0
+    assert pdata["recommended_route"]["distance_meters"] == pytest.approx(
+        pdata["leg_1"]["distance_meters"] + pdata["leg_2"]["distance_meters"], abs=0.5
+    )
+
+    # Start two-leg emergency and verify explicit stored fields persist
+    start = client.post(
+        "/api/emergency/start",
+        json={
+            "ambulance_id": 1,
+            "emergency_category": "CRITICAL_CARDIAC",
+            "patient_from_location": "Indiranagar 100ft Rd Metro",
+            "patient_pickup_lat": 12.9718,
+            "patient_pickup_lng": 77.6412,
+            "force_fallback": True,
+        },
+    )
+    assert start.status_code == 201
+    emg = start.get_json()["emergency"]
+    assert emg["patient_from_location"] == "Indiranagar 100ft Rd Metro"
+    assert emg["patient_pickup_lat"] == pytest.approx(12.9718)
+    assert emg["patient_pickup_lng"] == pytest.approx(77.6412)
+    assert "Manipal Hospital" in emg["hospital_to_location"]
+    assert [w["role"] for w in emg["trip_waypoints"]] == [
+        "AMBULANCE_ORIGIN",
+        "PATIENT_PICKUP",
+        "NEAREST_HOSPITAL",
+    ]
+
+    # Edit stored pickup & auto-reselect nearest hospital (Koramangala -> St. John's)
+    edit_resp = client.patch(
+        f"/api/emergency/{emg['id']}/locations",
+        json={
+            "patient_from_location": "Koramangala Sony World",
+            "patient_pickup_lat": 12.9362,
+            "patient_pickup_lng": 77.6267,
+            "auto_nearest_hospital": True,
+            "force_fallback": True,
+        },
+    )
+    assert edit_resp.status_code == 200
+    edited = edit_resp.get_json()["emergency"]
+    assert edited["patient_from_location"] == "Koramangala Sony World"
+    assert edited["hospital_code"] == "HOSP-STJ"
+    assert "St. John's" in edited["hospital_to_location"]
+
+    # Reuse stored locations on a second unit
+    login_as(client, "admin", "admin123")
+    reuse_resp = client.post(
+        "/api/emergency/start",
+        json={
+            "ambulance_id": 2,
+            "reuse_emergency_id": emg["id"],
+            "emergency_category": "TRAUMA",
+            "force_fallback": True,
+        },
+    )
+    assert reuse_resp.status_code == 201
+    reused = reuse_resp.get_json()["emergency"]
+    assert reused["patient_from_location"] == "Koramangala Sony World"
+    assert reused["patient_pickup_lat"] == pytest.approx(12.9362)
+    assert reused["hospital_to_location"] == edited["hospital_to_location"]
+
+
+def test_14_nearest_hospital_selection_multiple_hospitals(app_ctx):
+    """Nearest hospital dynamically follows patient pickup across all 4 seeded Bengaluru hospitals."""
+    app, _ = app_ctx
+    client = app.test_client()
+    login_as(client, "admin", "admin123")
+
+    # Near Banashankari -> Sagar Hospital (HOSP-BSK)
+    bsk = client.post(
+        "/api/emergency/two-leg-preview",
+        json={
+            "ambulance_id": 1,
+            "patient_from_location": "Banashankari BDA Complex",
+            "patient_pickup_lat": 12.9230,
+            "patient_pickup_lng": 77.5685,
+            "force_fallback": True,
+        },
+    )
+    assert bsk.status_code == 200
+    assert bsk.get_json()["hospital"]["code"] == "HOSP-BSK"
+    assert len(bsk.get_json()["evaluated_hospitals"]) == 4
+
+    # Near Jayanagar -> Apollo Specialty Hospital (HOSP-APO)
+    jyn = client.post(
+        "/api/emergency/two-leg-preview",
+        json={
+            "ambulance_id": 1,
+            "patient_from_location": "Jayanagar 3rd Block",
+            "patient_pickup_lat": 12.9262,
+            "patient_pickup_lng": 77.5935,
+            "force_fallback": True,
+        },
+    )
+    assert jyn.status_code == 200
+    assert jyn.get_json()["hospital"]["code"] == "HOSP-APO"
+
+
+def test_15_two_leg_dispatcher_failure_cases(app_ctx):
+    """Covers missing pickup, missing ambulance position, missing hospital coords, and no reachable hospital."""
+    app, db_path = app_ctx
+    client = app.test_client()
+    login_as(client, "admin", "admin123")
+
+    # 1. Missing patient pickup location
+    missing_pickup = client.post(
+        "/api/emergency/two-leg-preview",
+        json={"ambulance_id": 1, "patient_from_location": "Unknown Street", "force_fallback": True},
+    )
+    assert missing_pickup.status_code == 400
+    assert "patient pickup location" in missing_pickup.get_json()["error"].lower()
+
+    # 2. Missing ambulance position
+    execute_db("UPDATE ambulances SET current_lat = NULL, current_lng = NULL WHERE id = 3", db_path=db_path)
+    missing_amb = client.post(
+        "/api/emergency/two-leg-preview",
+        json={
+            "ambulance_id": 3,
+            "patient_pickup_lat": 12.9718,
+            "patient_pickup_lng": 77.6412,
+            "force_fallback": True,
+        },
+    )
+    assert missing_amb.status_code == 400
+    assert "current position" in missing_amb.get_json()["error"].lower()
+
+    # 3. Hospital with missing coordinates
+    execute_db(
+        """
+        INSERT INTO hospitals (name, code, address, lat, lng, emergency_beds_available, contact_phone, is_demo)
+        VALUES ('Broken Coords Hospital', 'HOSP-BAD', 'Unknown', NULL, NULL, 5, '+91-80-0000', 1)
+        """,
+        db_path=db_path,
+    )
+    bad_hosp = client.post(
+        "/api/emergency/two-leg-preview",
+        json={
+            "ambulance_id": 1,
+            "patient_pickup_lat": 12.9718,
+            "patient_pickup_lng": 77.6412,
+            "force_fallback": True,
+        },
+    )
+    assert bad_hosp.status_code == 400
+    assert "missing coordinates" in bad_hosp.get_json()["error"].lower()
+    assert "broken coords hospital" in bad_hosp.get_json()["error"].lower()
+
+    # Remove corrupt hospital for reachability checks
+    execute_db("DELETE FROM hospitals WHERE code = 'HOSP-BAD'", db_path=db_path)
+
+    # 4a. No reachable hospital when pickup is outside local routing network
+    far_pickup = client.post(
+        "/api/emergency/two-leg-preview",
+        json={
+            "ambulance_id": 1,
+            "patient_pickup_lat": 0.0,
+            "patient_pickup_lng": 0.0,
+            "force_fallback": True,
+        },
+    )
+    assert far_pickup.status_code == 422
+    assert "no reachable hospital" in far_pickup.get_json()["error"].lower()
+
+    # 4b. No reachable hospital when no hospitals exist
+    execute_db("DELETE FROM hospitals", db_path=db_path)
+    no_hosp = client.post(
+        "/api/emergency/two-leg-preview",
+        json={
+            "ambulance_id": 1,
+            "patient_pickup_lat": 12.9718,
+            "patient_pickup_lng": 77.6412,
+            "force_fallback": True,
+        },
+    )
+    assert no_hosp.status_code == 422
+    assert "no reachable hospital" in no_hosp.get_json()["error"].lower()
+
+
+def test_16_nearest_ambulance_auto_selection(app_ctx):
+    """Nearest available ambulance is automatically chosen and dispatched to the patient's pickup location."""
+    app, db_path = app_ctx
+    client = app.test_client()
+    login_as(client, "admin", "admin123")
+
+    # Pickup in Indiranagar (12.9718, 77.6412) -> nearest unit is id=3 (12.9770, 77.6440)
+    prev = client.post(
+        "/api/emergency/two-leg-preview",
+        json={
+            "patient_from_location": "Indiranagar 100ft Rd",
+            "patient_pickup_lat": 12.9718,
+            "patient_pickup_lng": 77.6412,
+            "force_fallback": True,
+        },
+    )
+    assert prev.status_code == 200
+    pdata = prev.get_json()
+    assert pdata["nearest_ambulance_auto_selected"] is True
+    assert pdata["ambulance"]["id"] == 3
+    assert len(pdata["evaluated_ambulances"]) == 4
+
+    # Start emergency without ambulance_id -> dispatches unit 3 automatically
+    start = client.post(
+        "/api/emergency/start",
+        json={
+            "patient_from_location": "Indiranagar 100ft Rd",
+            "patient_pickup_lat": 12.9718,
+            "patient_pickup_lng": 77.6412,
+            "emergency_category": "STROKE",
+            "force_fallback": True,
+        },
+    )
+    assert start.status_code == 201
+    emg = start.get_json()["emergency"]
+    assert emg["ambulance_id"] == 3
+    assert emg["hospital_code"] == "HOSP-MNP"
+
+    # Step simulation along Leg 1 (pickup) -> Leg 2 (nearest hospital) until arrival
+    completed_emg = None
+    for _ in range(40):
+        step = client.post(
+            "/api/ambulances/3/location",
+            json={"advance_simulation_step": True, "step_vertices": 3},
+        )
+        assert step.status_code == 200
+        d = step.get_json().get("emergency")
+        if d and d["status"] == "COMPLETED":
+            completed_emg = d
+            break
+    assert completed_emg is not None
+    assert completed_emg["hospital_code"] == "HOSP-MNP"
+
+    # Start another auto-selected trip near Banashankari -> picks nearest unit (id=4) and nearest hospital (HOSP-BSK)
+    bsk_start = client.post(
+        "/api/emergency/start",
+        json={
+            "patient_from_location": "Banashankari 2nd Stage",
+            "patient_pickup_lat": 12.9230,
+            "patient_pickup_lng": 77.5685,
+            "emergency_category": "CRITICAL_CARDIAC",
+            "force_fallback": True,
+        },
+    )
+    assert bsk_start.status_code == 201
+    bsk_emg = bsk_start.get_json()["emergency"]
+    assert bsk_emg["ambulance_id"] == 4
+    assert bsk_emg["hospital_code"] == "HOSP-BSK"
+
+    # Now unit 4 is ON_EMERGENCY; another request near Banashankari picks next nearest available (!= 4)
+    prev2 = client.post(
+        "/api/emergency/two-leg-preview",
+        json={
+            "patient_from_location": "Banashankari 2nd Stage",
+            "patient_pickup_lat": 12.9230,
+            "patient_pickup_lng": 77.5685,
+            "force_fallback": True,
+        },
+    )
+    assert prev2.status_code == 200
+    assert prev2.get_json()["ambulance"]["id"] != 4
+
+    # If all ambulances are busy/unavailable -> fails clearly with 422
+    execute_db("UPDATE ambulances SET status = 'ON_EMERGENCY'", db_path=db_path)
+    none_avail = client.post(
+        "/api/emergency/two-leg-preview",
+        json={
+            "patient_pickup_lat": 12.9718,
+            "patient_pickup_lng": 77.6412,
+            "force_fallback": True,
+        },
+    )
+    assert none_avail.status_code == 422
+    assert "no available ambulance" in none_avail.get_json()["error"].lower()

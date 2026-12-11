@@ -1,39 +1,68 @@
 {% extends "base.html" %}
 {% block title %}Virtual Traffic Junctions – AMBULINK{% endblock %}
-{% block page_title %}Traffic Junction &amp; Virtual Signals{% endblock %}
+{% block page_title %}Traffic Junction &amp; Interactive Signal Control{% endblock %}
 {% block content %}
-<div class="amb-card p-2 px-3 mb-3 d-flex flex-wrap align-items-center justify-content-between gap-2 small">
-  <span class="text-muted">Simulated virtual signals with enforced safety phases:</span>
-  <div class="phase-pipeline">
-    <span class="signal-lamp sig-NORMAL">NORMAL</span><span class="phase-arrow">&rarr;</span>
-    <span class="signal-lamp sig-STANDBY">STANDBY</span><span class="phase-arrow">&rarr;</span>
-    <span class="signal-lamp sig-PREPARING">PREPARING</span><span class="phase-arrow">&rarr;</span>
-    <span class="signal-lamp sig-CLEARANCE">CLEARANCE</span><span class="phase-arrow">&rarr;</span>
-    <span class="signal-lamp sig-PRIORITY_GREEN">PRIORITY_GREEN</span>
+<div class="amb-card p-2 px-3 mb-2 d-flex flex-wrap align-items-center justify-content-between gap-2 small">
+  <div class="d-flex flex-wrap align-items-center gap-2">
+    <button type="button" class="btn btn-xs btn-dark filter-chip" data-filter="ALL" onclick="setFilter('ALL')">
+      All <span class="font-mono ms-1" id="cnt-all">0</span>
+    </button>
+    <button type="button" class="btn btn-xs btn-outline-secondary filter-chip" data-filter="PRIORITY" onclick="setFilter('PRIORITY')">
+      Priority Active <span class="font-mono ms-1" id="cnt-priority">0</span>
+    </button>
+    <button type="button" class="btn btn-xs btn-outline-secondary filter-chip" data-filter="CONGESTED" onclick="setFilter('CONGESTED')">
+      High / Severe <span class="font-mono ms-1" id="cnt-congested">0</span>
+    </button>
+    <button type="button" class="btn btn-xs btn-outline-secondary filter-chip" data-filter="NORMAL" onclick="setFilter('NORMAL')">
+      Normal <span class="font-mono ms-1" id="cnt-normal">0</span>
+    </button>
+  </div>
+  <div class="d-flex align-items-center gap-2 flex-wrap">
+    <input type="text" id="junctionSearch" class="form-control form-control-sm" style="width: 210px;" placeholder="Search junction or road..." oninput="renderFilteredJunctions()" />
+    <div class="phase-pipeline d-none d-xl-flex">
+      <span class="signal-lamp sig-NORMAL">NORMAL</span><span class="phase-arrow">&rarr;</span>
+      <span class="signal-lamp sig-STANDBY">STANDBY</span><span class="phase-arrow">&rarr;</span>
+      <span class="signal-lamp sig-PREPARING">PREPARING</span><span class="phase-arrow">&rarr;</span>
+      <span class="signal-lamp sig-CLEARANCE">CLEARANCE</span><span class="phase-arrow">&rarr;</span>
+      <span class="signal-lamp sig-PRIORITY_GREEN">PRIORITY_GREEN</span>
+    </div>
   </div>
 </div>
 
-<div class="row g-2" id="junctionsGrid"></div>
+<div class="row g-3">
+  <div class="col-lg-5 d-flex flex-column gap-2">
+    <div class="amb-card p-2 p-md-3">
+      <div class="d-flex justify-content-between align-items-center mb-2">
+        <h6 class="fw-semibold mb-0 small"><i class="bi bi-geo-alt me-1"></i> Live Junction Map (Click node or card)</h6>
+        <button class="btn btn-xs btn-outline-secondary" onclick="resetMapView()">Reset View</button>
+      </div>
+      <div id="junctionsMap" class="map-container" style="height: clamp(230px, 34vh, 330px);"></div>
+    </div>
 
-<div class="amb-card p-3 mt-3">
-  <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
-    <h6 class="fw-semibold mb-0 small">Signal Transition Audit Log</h6>
-    <select id="logJunctionSelect" class="form-select form-select-sm w-auto" onchange="loadJunctionLogs()"></select>
+    <div class="amb-card p-2 p-md-3 flex-grow-1">
+      <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+        <h6 class="fw-semibold mb-0 small">Signal Transition Audit Log</h6>
+        <select id="logJunctionSelect" class="form-select form-select-sm w-auto" onchange="onLogSelectChanged()"></select>
+      </div>
+      <div class="table-responsive" style="max-height: clamp(160px, 24vh, 230px); overflow-y: auto;">
+        <table class="table table-sm align-middle mb-0">
+          <thead>
+            <tr>
+              <th>Time</th>
+              <th>Transition</th>
+              <th>Axis</th>
+              <th>Auth</th>
+              <th>Reason</th>
+            </tr>
+          </thead>
+          <tbody id="signalLogsBody"></tbody>
+        </table>
+      </div>
+    </div>
   </div>
-  <div class="table-responsive" style="max-height: 200px; overflow-y: auto;">
-    <table class="table table-sm align-middle mb-0">
-      <thead>
-        <tr>
-          <th>Time</th>
-          <th>Junction</th>
-          <th>Transition</th>
-          <th>Direction</th>
-          <th>Authorized By</th>
-          <th>Reason</th>
-        </tr>
-      </thead>
-      <tbody id="signalLogsBody"></tbody>
-    </table>
+
+  <div class="col-lg-7">
+    <div class="row g-2 pe-1" id="junctionsGrid" style="max-height: calc(100vh - 155px); overflow-y: auto;"></div>
   </div>
 </div>
 {% endblock %}
@@ -41,6 +70,12 @@
 {% block scripts %}
 <script>
 (function () {
+  const mapCtrl = window.AMBULINK_MAP.createMap("junctionsMap", {{ map_center | tojson }}, {{ map_zoom }});
+  let allJunctions = [];
+  let activeFilter = "ALL";
+  let selectedJunctionId = null;
+  const canOverrideSignal = ["ADMIN", "JUNCTION_OPERATOR"].includes((window.CURRENT_USER || {}).role);
+
   function getBulbs(state) {
     const redOn = ["CLEARANCE"].includes(state);
     const amberOn = ["STANDBY", "PREPARING", "RECOVERING"].includes(state);
@@ -54,25 +89,83 @@
     `;
   }
 
-  async function loadJunctions() {
-    const res = await window.AMBULINK.api("/api/junctions");
-    const junctions = res.junctions || [];
-    const grid = document.getElementById("junctionsGrid");
+  window.setFilter = function (f) {
+    activeFilter = f;
+    document.querySelectorAll(".filter-chip").forEach((btn) => {
+      const isMatch = btn.getAttribute("data-filter") === f;
+      btn.classList.toggle("btn-dark", isMatch);
+      btn.classList.toggle("btn-outline-secondary", !isMatch);
+    });
+    renderFilteredJunctions();
+  };
 
-    grid.innerHTML = junctions.map((j) => `
-      <div class="col-md-6 col-xl-4">
-        <div class="amb-card p-3 h-100 d-flex flex-column justify-content-between">
+  window.resetMapView = function () {
+    mapCtrl.map.setView({{ map_center | tojson }}, {{ map_zoom }}, { animate: true });
+  };
+
+  window.focusAndSelectJunction = function (jid) {
+    selectedJunctionId = jid;
+    const sel = document.getElementById("logJunctionSelect");
+    if (sel) sel.value = String(jid);
+    mapCtrl.focusJunction(jid);
+    loadJunctionLogs();
+    renderFilteredJunctions();
+  };
+
+  window.onLogSelectChanged = function () {
+    const jid = Number(document.getElementById("logJunctionSelect").value);
+    if (!jid) return;
+    selectedJunctionId = jid;
+    mapCtrl.focusJunction(jid);
+    loadJunctionLogs();
+    renderFilteredJunctions();
+  };
+
+  function updateCounters() {
+    document.getElementById("cnt-all").textContent = allJunctions.length;
+    document.getElementById("cnt-priority").textContent = allJunctions.filter((j) => j.signal_state !== "NORMAL").length;
+    document.getElementById("cnt-congested").textContent = allJunctions.filter((j) => ["HIGH", "SEVERE"].includes(j.congestion_level)).length;
+    document.getElementById("cnt-normal").textContent = allJunctions.filter((j) => j.signal_state === "NORMAL").length;
+  }
+
+  window.renderFilteredJunctions = function () {
+    const q = (document.getElementById("junctionSearch").value || "").trim().toLowerCase();
+    const filtered = allJunctions.filter((j) => {
+      if (activeFilter === "PRIORITY" && j.signal_state === "NORMAL") return false;
+      if (activeFilter === "CONGESTED" && !["HIGH", "SEVERE"].includes(j.congestion_level)) return false;
+      if (activeFilter === "NORMAL" && j.signal_state !== "NORMAL") return false;
+      if (q) {
+        const hay = `${j.code} ${j.name} ${j.road_axis_ns} ${j.road_axis_ew}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const grid = document.getElementById("junctionsGrid");
+    if (!filtered.length) {
+      grid.innerHTML = '<div class="col-12"><div class="amb-card p-4 text-center text-muted small">No junctions match this filter.</div></div>';
+      return;
+    }
+
+    grid.innerHTML = filtered.map((j) => `
+      <div class="col-md-6">
+        <div class="amb-card p-3 h-100 d-flex flex-column justify-content-between ${selectedJunctionId === j.id ? 'border-dark' : ''}" style="${selectedJunctionId === j.id ? 'box-shadow: 0 0 0 1px #0f172a;' : ''}">
           <div>
             <div class="d-flex justify-content-between align-items-start gap-2">
-              <div>
+              <div style="cursor: pointer;" onclick="focusAndSelectJunction(${j.id})">
                 <span class="badge bg-light text-dark border font-mono">${j.code}</span>
-                <h6 class="fw-semibold mt-1 mb-0 small">${window.AMBULINK.escapeHtml(j.name)}</h6>
-                <div class="text-muted" style="font-size: 0.72rem;">${j.road_axis_ns} &times; ${j.road_axis_ew}</div>
+                <h6 class="fw-semibold mt-1 mb-0 small">${window.AMBULINK.escapeHtml(j.name.replace(' (Demo)', ''))}</h6>
+                <div class="text-muted" style="font-size: 0.71rem;">${j.road_axis_ns} &times; ${j.road_axis_ew}</div>
               </div>
-              ${getBulbs(j.signal_state)}
+              <div class="d-flex align-items-start gap-2">
+                <button class="btn btn-xs btn-outline-secondary" title="Locate on Map &amp; Logs" onclick="focusAndSelectJunction(${j.id})">
+                  <i class="bi bi-crosshair"></i>
+                </button>
+                ${getBulbs(j.signal_state)}
+              </div>
             </div>
             <hr class="my-2" />
-            <div class="d-grid gap-1" style="font-size: 0.78rem;">
+            <div class="d-grid gap-1" style="font-size: 0.76rem;">
               <div class="d-flex justify-content-between align-items-center">
                 <span class="text-muted">Signal</span>
                 ${window.AMBULINK.signalBadge(j.signal_state)}
@@ -91,20 +184,58 @@
               </div>
             </div>
           </div>
-          <div class="mt-2 pt-2 border-top d-flex flex-wrap gap-1 align-items-center">
-            <span class="text-muted me-1" style="font-size: 0.72rem;">Sim:</span>
-            ${["LOW", "MEDIUM", "HIGH", "SEVERE"].map((lv) => `
-              <button class="btn btn-xs ${j.congestion_level === lv ? 'btn-dark' : 'btn-outline-secondary'}" onclick="setCongestion(${j.id}, '${lv}')">${lv}</button>
-            `).join("")}
+
+          <div class="mt-2 pt-2 border-top d-grid gap-1">
+            <div class="d-flex flex-wrap gap-1 align-items-center">
+              <span class="text-muted me-1" style="font-size: 0.7rem;">Traffic:</span>
+              ${["LOW", "MEDIUM", "HIGH", "SEVERE"].map((lv) => `
+                <button class="btn btn-xs ${j.congestion_level === lv ? 'btn-dark' : 'btn-outline-secondary'}" onclick="setCongestion(${j.id}, '${lv}')">${lv}</button>
+              `).join("")}
+            </div>
+            ${canOverrideSignal ? `
+            <div class="d-flex flex-wrap gap-1 align-items-center mt-1">
+              <span class="text-muted me-1" style="font-size: 0.7rem;">Signal:</span>
+              <button class="btn btn-xs btn-outline-primary" onclick="overrideSignal(${j.id}, 'STANDBY')">Standby</button>
+              <button class="btn btn-xs btn-outline-warning" onclick="overrideSignal(${j.id}, 'PREPARING')">Prep</button>
+              <button class="btn btn-xs btn-outline-success" onclick="overrideSignal(${j.id}, 'PRIORITY_GREEN')">Green</button>
+              <button class="btn btn-xs btn-outline-secondary" onclick="overrideSignal(${j.id}, 'NORMAL')">Reset</button>
+            </div>` : ''}
           </div>
         </div>
       </div>
     `).join("");
+  };
+
+  async function loadJunctions() {
+    const [jncRes, ambRes, hospRes, emgRes] = await Promise.all([
+      window.AMBULINK.api("/api/junctions"),
+      window.AMBULINK.api("/api/ambulances"),
+      window.AMBULINK.api("/api/hospitals"),
+      window.AMBULINK.api("/api/emergency/active"),
+    ]);
+    allJunctions = jncRes.junctions || [];
+    updateCounters();
+
+    mapCtrl.renderHospitals(hospRes.hospitals);
+    mapCtrl.renderJunctions(allJunctions, (j) => {
+      selectedJunctionId = j.id;
+      const sel = document.getElementById("logJunctionSelect");
+      if (sel) sel.value = String(j.id);
+      loadJunctionLogs();
+      renderFilteredJunctions();
+    });
+    mapCtrl.renderAmbulances(ambRes.ambulances);
+    mapCtrl.renderCorridors(emgRes.emergencies);
 
     const sel = document.getElementById("logJunctionSelect");
-    const prev = sel.value;
-    sel.innerHTML = junctions.map((j) => `<option value="${j.id}">${j.code} — ${j.name}</option>`).join("");
-    if (prev) sel.value = prev;
+    const prev = sel.value || (selectedJunctionId ? String(selectedJunctionId) : "");
+    sel.innerHTML = allJunctions.map((j) => `<option value="${j.id}">${j.code} — ${j.name.replace(' (Demo)', '')}</option>`).join("");
+    if (prev && allJunctions.some((j) => String(j.id) === prev)) {
+      sel.value = prev;
+    } else if (allJunctions.length) {
+      selectedJunctionId = allJunctions[0].id;
+    }
+    renderFilteredJunctions();
     loadJunctionLogs();
   }
 
@@ -124,6 +255,37 @@
     }
   };
 
+  window.overrideSignal = async function (jid, targetState) {
+    try {
+      const curr = allJunctions.find((j) => j.id === jid);
+      if (targetState === "NORMAL" && curr && curr.signal_state === "PRIORITY_GREEN") {
+        await window.AMBULINK.api(`/api/junctions/${jid}/signal`, {
+          method: "POST",
+          body: {
+            target_state: "RECOVERING",
+            approach_direction: curr.active_approach_direction || "N-S",
+            reason: "Interactive console safety recovery before NORMAL",
+            force_bypass_min_duration: true,
+          },
+        });
+      }
+      await window.AMBULINK.api(`/api/junctions/${jid}/signal`, {
+        method: "POST",
+        body: {
+          target_state: targetState,
+          approach_direction: (curr && curr.active_approach_direction) || "N-S",
+          reason: `Interactive console transition to ${targetState}`,
+          force_bypass_min_duration: true,
+        },
+      });
+      window.AMBULINK.showToast("Signal Updated", `Virtual signal set to ${targetState}.`, "SUCCESS");
+      selectedJunctionId = jid;
+      loadJunctions();
+    } catch (e) {
+      window.AMBULINK.showToast("Transition Blocked", e.message, "WARNING");
+    }
+  };
+
   window.loadJunctionLogs = async function () {
     const jid = document.getElementById("logJunctionSelect").value;
     if (!jid) return;
@@ -132,19 +294,27 @@
     body.innerHTML = (res.logs || []).length
       ? res.logs.map((l) => `
         <tr>
-          <td class="font-mono text-muted">${l.created_at}</td>
-          <td><b>${l.junction_code}</b></td>
+          <td class="font-mono text-muted">${l.created_at.slice(11)}</td>
           <td>${l.previous_state} &rarr; <b>${l.new_state}</b></td>
           <td>${l.approach_direction || '—'}</td>
           <td><span class="badge bg-light text-dark border">${l.authorized_by}</span></td>
           <td>${window.AMBULINK.escapeHtml(l.reason)}</td>
         </tr>`).join("")
-      : '<tr><td colspan="6" class="text-muted text-center py-2">No signal transitions logged for this junction yet.</td></tr>';
+      : '<tr><td colspan="5" class="text-muted text-center py-2">No signal transitions logged for this junction yet.</td></tr>';
   };
 
+  let jncRefreshTimer = null;
+  function scheduleJunctionRefresh() {
+    if (jncRefreshTimer) clearTimeout(jncRefreshTimer);
+    jncRefreshTimer = setTimeout(() => {
+      jncRefreshTimer = null;
+      loadJunctions();
+    }, 100);
+  }
+
   loadJunctions();
-  ["junction_update", "corridor_update", "corridor_closed"].forEach((ev) => {
-    window.AMBULINK.on(ev, loadJunctions);
+  ["junction_update", "corridor_update", "corridor_closed", "ambulance_location"].forEach((ev) => {
+    window.AMBULINK.on(ev, scheduleJunctionRefresh);
   });
 })();
 </script>

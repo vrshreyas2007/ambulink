@@ -12,8 +12,10 @@ window.AMBULINK_MAP = (function () {
       routes: L.layerGroup().addTo(map),
       junctions: L.layerGroup().addTo(map),
       hospitals: L.layerGroup().addTo(map),
+      pickups: L.layerGroup().addTo(map),
       ambulances: L.layerGroup().addTo(map),
     };
+    const junctionMarkers = {};
 
     function ambulanceIcon(vehicleNumber, onEmergency) {
       const bg = onEmergency ? "#dc2626" : "#0f172a";
@@ -31,6 +33,15 @@ window.AMBULINK_MAP = (function () {
       return L.divIcon({
         className: "custom-hosp-icon",
         html: `<div style="display:inline-flex;align-items:center;gap:4px;width:max-content;transform:translate(-50%,-50%);background:#ffffff;color:#1d4ed8;padding:3px 8px;border-radius:6px;font-size:10px;font-weight:600;border:1.5px solid #2563eb;white-space:nowrap;box-shadow:0 1px 4px rgba(15,23,42,0.12);">🏥 ${cleanName}</div>`,
+        iconSize: [0, 0],
+        iconAnchor: [0, 0],
+      });
+    }
+
+    function pickupIcon(label) {
+      return L.divIcon({
+        className: "custom-pickup-icon",
+        html: `<div style="display:inline-flex;align-items:center;gap:4px;width:max-content;transform:translate(-50%,-50%);background:#fef3c7;color:#92400e;padding:3px 8px;border-radius:999px;font-size:10px;font-weight:600;border:1.5px solid #d97706;white-space:nowrap;box-shadow:0 1px 4px rgba(15,23,42,0.14);">📍 ${label}</div>`,
         iconSize: [0, 0],
         iconAnchor: [0, 0],
       });
@@ -73,8 +84,9 @@ window.AMBULINK_MAP = (function () {
       });
     }
 
-    function renderJunctions(junctions) {
+    function renderJunctions(junctions, onJunctionClick = null) {
       layers.junctions.clearLayers();
+      Object.keys(junctionMarkers).forEach((k) => delete junctionMarkers[k]);
       (junctions || []).forEach((j) => {
         if (j.congestion_level === "HIGH" || j.congestion_level === "SEVERE") {
           L.circle([j.lat, j.lng], {
@@ -84,16 +96,28 @@ window.AMBULINK_MAP = (function () {
             weight: 1.5,
           }).addTo(layers.junctions);
         }
-        L.marker([j.lat, j.lng], { icon: junctionIcon(j) })
+        const marker = L.marker([j.lat, j.lng], { icon: junctionIcon(j) })
           .bindPopup(
             `<strong>${j.name}</strong> (${j.code})<br>` +
+              `<small class="text-muted">${j.road_axis_ns} &times; ${j.road_axis_ew}</small><br>` +
               `Virtual Signal: <b>${j.signal_state}</b><br>` +
               `Congestion (Sim): <b>${j.congestion_level}</b><br>` +
               (j.active_ambulance_number ? `Priority For: <b>${j.active_ambulance_number}</b> (${j.active_approach_direction})<br>` : "") +
               (j.predicted_eta_seconds ? `Predicted ETA: <b>${Math.round(j.predicted_eta_seconds)}s</b>` : "")
           )
           .addTo(layers.junctions);
+        if (typeof onJunctionClick === "function") {
+          marker.on("click", () => onJunctionClick(j));
+        }
+        junctionMarkers[j.id] = marker;
       });
+    }
+
+    function focusJunction(junctionId) {
+      const m = junctionMarkers[junctionId];
+      if (!m) return;
+      map.setView(m.getLatLng(), Math.max(map.getZoom(), 14), { animate: true });
+      m.openPopup();
     }
 
     function renderAmbulances(ambulances) {
@@ -128,6 +152,7 @@ window.AMBULINK_MAP = (function () {
 
     function renderCorridors(emergencies, previewRoutes = []) {
       layers.routes.clearLayers();
+      layers.pickups.clearLayers();
 
       (previewRoutes || []).forEach((r) => {
         const coords = (r.geojson?.coordinates || []).map((c) => [c[1], c[0]]);
@@ -140,9 +165,25 @@ window.AMBULINK_MAP = (function () {
         })
           .bindPopup(`<b>${r.name}</b><br>Score: ${r.score} | ${(r.distance_meters / 1000).toFixed(2)} km`)
           .addTo(layers.routes);
+
+        if (r.is_recommended && Array.isArray(r.trip_waypoints)) {
+          const pWp = r.trip_waypoints.find((w) => w.role === "PATIENT_PICKUP");
+          if (pWp && pWp.lat != null && pWp.lng != null) {
+            L.marker([pWp.lat, pWp.lng], { icon: pickupIcon(pWp.label || "Patient Pickup"), zIndexOffset: 700 })
+              .bindPopup(`<strong>Patient Pickup</strong><br>${pWp.label || ""}`)
+              .addTo(layers.pickups);
+          }
+        }
       });
 
       (emergencies || []).forEach((emg) => {
+        const wps = emg.trip_waypoints || [];
+        const pWp = wps.find((w) => w.role === "PATIENT_PICKUP");
+        if (pWp && pWp.lat != null && pWp.lng != null) {
+          L.marker([pWp.lat, pWp.lng], { icon: pickupIcon(pWp.label || "Patient Pickup"), zIndexOffset: 700 })
+            .bindPopup(`<strong>Patient Pickup (${emg.emergency_code})</strong><br>${pWp.label || ""}`)
+            .addTo(layers.pickups);
+        }
         const geo = emg.route_geojson_obj || (typeof emg.route_geojson === "string" ? JSON.parse(emg.route_geojson) : null);
         if (!geo || !geo.coordinates) return;
         const allPts = geo.coordinates.map((c) => [c[1], c[0]]);
@@ -205,6 +246,7 @@ window.AMBULINK_MAP = (function () {
       renderAmbulances,
       renderCorridors,
       fitToRoutesOrMarkers,
+      focusJunction,
     };
   }
 
