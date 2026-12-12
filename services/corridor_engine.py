@@ -633,6 +633,22 @@ class CorridorEngine:
                 self.signal_controller.restore_junction_after_passage(
                     cj["junction_id"], emergency_id, emg["ambulance_id"], immediate_normal=True
                 )
+                # Promote any other active emergency corridor waiting on this newly freed junction
+                waiting = query_all(
+                    """
+                    SELECT DISTINCT cj2.emergency_id
+                    FROM corridor_junctions cj2
+                    JOIN emergency_sessions es ON es.id = cj2.emergency_id
+                    WHERE cj2.junction_id = ?
+                      AND cj2.emergency_id != ?
+                      AND es.status = 'ACTIVE'
+                      AND cj2.status IN ('PENDING', 'STANDBY')
+                    """,
+                    (cj["junction_id"], emergency_id),
+                    db_path=self.db_path,
+                )
+                for w in waiting:
+                    self._evaluate_junction_states(w["emergency_id"])
                 continue
 
             # Still ahead: ETA = Distance / Speed

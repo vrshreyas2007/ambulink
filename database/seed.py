@@ -57,12 +57,8 @@ def seed_database(db_path: Optional[str] = None) -> None:
                     hospitals,
                 )
 
-            # Ensure Banashankari hospital exists and remove 'Demo' from hospital display names
-            cur.execute(
-                """
-                INSERT OR IGNORE INTO hospitals (name, code, address, lat, lng, emergency_beds_available, contact_phone, is_demo)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
+            # Ensure Banashankari and additional Bengaluru hospitals exist (8 total)
+            extra_hospitals = [
                 (
                     "Sagar Hospital (Banashankari)",
                     "HOSP-BSK",
@@ -73,6 +69,53 @@ def seed_database(db_path: Optional[str] = None) -> None:
                     "+91-80-2671-8800",
                     1,
                 ),
+                (
+                    "Fortis Hospital (Bannerghatta Rd)",
+                    "HOSP-FRT",
+                    "154/9, Bannerghatta Main Rd, Opp. IIM-B, Bengaluru (Demo)",
+                    12.8939,
+                    77.5977,
+                    16,
+                    "+91-80-6621-4444",
+                    1,
+                ),
+                (
+                    "Sakra World Hospital (Bellandur ORR)",
+                    "HOSP-SKR",
+                    "Outer Ring Rd, Devarabisanahalli, Bellandur, Bengaluru (Demo)",
+                    12.9277,
+                    77.6844,
+                    20,
+                    "+91-80-4969-4969",
+                    1,
+                ),
+                (
+                    "St. Martha's Hospital (Nrupathunga Rd)",
+                    "HOSP-STM",
+                    "5, Nrupathunga Rd, Sampangi Rama Nagar, Bengaluru (Demo)",
+                    12.9717,
+                    77.5868,
+                    12,
+                    "+91-80-2227-5081",
+                    1,
+                ),
+                (
+                    "Aster CMI Hospital (Hebbal)",
+                    "HOSP-AST",
+                    "43/2, New Airport Rd, NH 44, Hebbal, Bengaluru (Demo)",
+                    13.0410,
+                    77.5918,
+                    18,
+                    "+91-80-4342-0100",
+                    1,
+                ),
+            ]
+            cur.executemany(
+                """
+                INSERT OR IGNORE INTO hospitals (name, code, address, lat, lng, emergency_beds_available, contact_phone, is_demo)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                extra_hospitals,
             )
             cur.executemany(
                 "UPDATE hospitals SET name = ? WHERE code = ?",
@@ -81,6 +124,10 @@ def seed_database(db_path: Optional[str] = None) -> None:
                     ("St. John's Medical Center (Koramangala)", "HOSP-STJ"),
                     ("Apollo Specialty Hospital (Jayanagar)", "HOSP-APO"),
                     ("Sagar Hospital (Banashankari)", "HOSP-BSK"),
+                    ("Fortis Hospital (Bannerghatta Rd)", "HOSP-FRT"),
+                    ("Sakra World Hospital (Bellandur ORR)", "HOSP-SKR"),
+                    ("St. Martha's Hospital (Nrupathunga Rd)", "HOSP-STM"),
+                    ("Aster CMI Hospital (Hebbal)", "HOSP-AST"),
                 ],
             )
 
@@ -146,7 +193,7 @@ def seed_database(db_path: Optional[str] = None) -> None:
                     users,
                 )
 
-            # 4. Junctions (18 interconnected Bengaluru demonstration junctions)
+            # 4. Junctions (25 interconnected Bengaluru demonstration junctions)
             all_junctions = [
                 ("JNC-MG", "MG Road - Brigade Rd Junction (Demo)", 12.9746, 77.6077, "Brigade Rd (N-S)", "MG Road (E-W)", "MEDIUM"),
                 ("JNC-TRN", "Trinity Circle Junction (Demo)", 12.9729, 77.6197, "Kensington Rd (N-S)", "MG Road (E-W)", "LOW"),
@@ -166,6 +213,13 @@ def seed_database(db_path: Optional[str] = None) -> None:
                 ("JNC-HSR", "HSR Agara Flyover Junction (Demo)", 12.9228, 77.6418, "Sarjapur Rd (N-S)", "Outer Ring Rd (E-W)", "MEDIUM"),
                 ("JNC-HAL", "HAL Old Airport Rd Junction (Demo)", 12.9598, 77.6490, "Wind Tunnel Rd (N-S)", "Old Airport Rd (E-W)", "LOW"),
                 ("JNC-ULS", "Ulsoor Lake Murphy Rd Junction (Demo)", 12.9788, 77.6285, "Kensington Rd (N-S)", "Old Madras Rd (E-W)", "LOW"),
+                ("JNC-COR", "Corporation Circle Junction (Demo)", 12.9690, 77.5865, "Nrupathunga Rd (N-S)", "Kasturba Rd (E-W)", "MEDIUM"),
+                ("JNC-MKH", "Mekhri Circle Junction (Demo)", 13.0110, 77.5862, "Bellary Rd (N-S)", "CV Raman Rd (E-W)", "HIGH"),
+                ("JNC-HBL", "Hebbal Flyover Junction (Demo)", 13.0355, 77.5915, "Bellary Rd (N-S)", "Outer Ring Rd (E-W)", "HIGH"),
+                ("JNC-KRP", "KR Puram Tin Factory Junction (Demo)", 12.9958, 77.6615, "Old Madras Rd (N-S)", "Outer Ring Rd (E-W)", "SEVERE"),
+                ("JNC-MTH", "Marathahalli Bridge Junction (Demo)", 12.9562, 77.7010, "Outer Ring Rd (N-S)", "HAL Airport Rd (E-W)", "HIGH"),
+                ("JNC-BLD", "Bellandur EcoSpace ORR Junction (Demo)", 12.9278, 77.6765, "Outer Ring Rd (N-S)", "Sarjapur Link Rd (E-W)", "MEDIUM"),
+                ("JNC-BGT", "Bilekahalli Bannerghatta Junction (Demo)", 12.8995, 77.5998, "Bannerghatta Rd (N-S)", "IIMB Cross Rd (E-W)", "MEDIUM"),
             ]
             cur.executemany(
                 """

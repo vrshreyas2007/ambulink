@@ -38,11 +38,16 @@
         <select id="hospSelect" class="form-select form-select-sm"></select>
       </div>
       <div class="amb-subcard p-2 mb-2" style="font-size: 0.75rem;">
-        <div class="d-flex justify-content-between align-items-center mb-1">
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-1 mb-1">
           <span class="fw-semibold">Patient Pickup ("From Location")</span>
-          <button type="button" class="btn btn-xs btn-outline-dark" id="pickMapBtn" onclick="toggleMapPick()">
-            <i class="bi bi-geo-alt"></i> Pick on Map
-          </button>
+          <div class="d-flex gap-1">
+            <button type="button" class="btn btn-xs btn-outline-secondary" id="pickupGpsBtn" onclick="usePickupBrowserGPS()" title="Use browser GPS location for patient pickup">
+              <i class="bi bi-crosshair"></i> Browser GPS
+            </button>
+            <button type="button" class="btn btn-xs btn-outline-dark" id="pickMapBtn" onclick="toggleMapPick()">
+              <i class="bi bi-geo-alt"></i> Pick on Map
+            </button>
+          </div>
         </div>
         <input type="text" id="pickupLabelInput" class="form-control form-control-sm mb-1" placeholder="e.g. Indiranagar Metro (optional label)" />
         <div class="row g-1 mb-1">
@@ -182,13 +187,25 @@
   let pickOnMapMode = false;
   let recentTrips = [];
 
+  function applyPickupCoordinates(lat, lng, labelPrefix = "Pickup Pin", panToPin = false) {
+    const numLat = Number(lat);
+    const numLng = Number(lng);
+    if (!Number.isFinite(numLat) || !Number.isFinite(numLng)) return;
+    document.getElementById("pickupLatInput").value = numLat.toFixed(5);
+    document.getElementById("pickupLngInput").value = numLng.toFixed(5);
+    const labelEl = document.getElementById("pickupLabelInput");
+    const currLabel = labelEl.value.trim();
+    if (!currLabel || currLabel.startsWith("Map Pin (") || currLabel.startsWith("Browser GPS (")) {
+      labelEl.value = `${labelPrefix} (${numLat.toFixed(4)}, ${numLng.toFixed(4)})`;
+    }
+    if (mapCtrl.setDraftPickup) {
+      mapCtrl.setDraftPickup(numLat, numLng, labelEl.value.trim() || "Patient Pickup", panToPin);
+    }
+  }
+
   mapCtrl.map.on("click", function (ev) {
     if (!pickOnMapMode) return;
-    document.getElementById("pickupLatInput").value = ev.latlng.lat.toFixed(5);
-    document.getElementById("pickupLngInput").value = ev.latlng.lng.toFixed(5);
-    if (!document.getElementById("pickupLabelInput").value.trim()) {
-      document.getElementById("pickupLabelInput").value = `Map Pin (${ev.latlng.lat.toFixed(4)}, ${ev.latlng.lng.toFixed(4)})`;
-    }
+    applyPickupCoordinates(ev.latlng.lat, ev.latlng.lng, "Map Pin", false);
     toggleMapPick(false);
     window.AMBULINK.showToast("Pickup Selected", "Patient pickup coordinates set from map.", "INFO");
   });
@@ -198,7 +215,44 @@
     const btn = document.getElementById("pickMapBtn");
     btn.classList.toggle("btn-dark", pickOnMapMode);
     btn.classList.toggle("btn-outline-dark", !pickOnMapMode);
-    btn.textContent = pickOnMapMode ? "Click Map..." : "Pick on Map";
+    btn.innerHTML = pickOnMapMode ? "Click Map..." : '<i class="bi bi-geo-alt"></i> Pick on Map';
+  };
+
+  window.usePickupBrowserGPS = function () {
+    if (!navigator.geolocation) {
+      window.AMBULINK.showToast("GPS Unavailable", "Browser geolocation is not supported on this browser.", "WARNING");
+      return;
+    }
+    const btn = document.getElementById("pickupGpsBtn");
+    const origHtml = '<i class="bi bi-crosshair"></i> Browser GPS';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Locating...";
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        if (btn) {
+          btn.disabled = false;
+          btn.innerHTML = origHtml;
+        }
+        if (pickOnMapMode) toggleMapPick(false);
+        applyPickupCoordinates(pos.coords.latitude, pos.coords.longitude, "Browser GPS", true);
+        window.AMBULINK.showToast("Pickup GPS Applied", "Patient pickup coordinates set from browser GPS.", "SUCCESS");
+      },
+      (err) => {
+        if (btn) {
+          btn.disabled = false;
+          btn.innerHTML = origHtml;
+        }
+        const reason = err && err.code === 1
+          ? "Location permission was denied."
+          : err && err.code === 3
+            ? "Location request timed out."
+            : "Browser GPS location is unavailable.";
+        window.AMBULINK.showToast("Pickup GPS Unavailable", `${reason} You can still Pick on Map or enter coordinates.`, "WARNING");
+      },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+    );
   };
 
   async function loadRecentTrips() {
@@ -220,6 +274,9 @@
     document.getElementById("pickupLngInput").value = t.patient_pickup_lng ?? "";
     document.getElementById("hospitalToInput").value = t.hospital_to_location || "";
     if (t.hospital_id) document.getElementById("hospSelect").value = String(t.hospital_id);
+    if (mapCtrl.setDraftPickup && t.patient_pickup_lat != null && t.patient_pickup_lng != null) {
+      mapCtrl.setDraftPickup(Number(t.patient_pickup_lat), Number(t.patient_pickup_lng), t.patient_from_location || "Patient Pickup", true);
+    }
     window.AMBULINK.showToast("Locations Reused", "Loaded stored from/to locations into dispatch form.", "INFO");
   };
 

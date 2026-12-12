@@ -434,7 +434,7 @@ def test_14_nearest_hospital_selection_multiple_hospitals(app_ctx):
     )
     assert bsk.status_code == 200
     assert bsk.get_json()["hospital"]["code"] == "HOSP-BSK"
-    assert len(bsk.get_json()["evaluated_hospitals"]) == 4
+    assert len(bsk.get_json()["evaluated_hospitals"]) == 8
 
     # Near Jayanagar -> Apollo Specialty Hospital (HOSP-APO)
     jyn = client.post(
@@ -625,3 +625,160 @@ def test_16_nearest_ambulance_auto_selection(app_ctx):
     )
     assert none_avail.status_code == 422
     assert "no available ambulance" in none_avail.get_json()["error"].lower()
+
+
+def test_17_expanded_hospitals_junctions_and_proper_signal_control(app_ctx):
+    """Covers expanded 8 hospitals, 25 junctions, safe FSM resets, conflict protection, and reset-all."""
+    app, db_path = app_ctx
+    client = app.test_client()
+    login_as(client, "driver1", "driver123")
+
+    # 1. Verify 8 hospitals and 25 interconnected junctions are seeded
+    hospitals_resp = client.get("/api/hospitals")
+    assert hospitals_resp.status_code == 200
+    hospitals = hospitals_resp.get_json()["hospitals"]
+    assert len(hospitals) == 8
+    hosp_codes = {h["code"] for h in hospitals}
+    assert {"HOSP-FRT", "HOSP-SKR", "HOSP-STM", "HOSP-AST"}.issubset(hosp_codes)
+
+    junctions_resp = client.get("/api/junctions")
+    assert junctions_resp.status_code == 200
+    junctions = junctions_resp.get_json()["junctions"]
+    assert len(junctions) == 25
+    junc_codes = {j["code"] for j in junctions}
+    assert {
+        "JNC-COR",
+        "JNC-MKH",
+        "JNC-HBL",
+        "JNC-KRP",
+        "JNC-MTH",
+        "JNC-BLD",
+        "JNC-BGT",
+    }.issubset(junc_codes)
+
+    # 2. Verify nearest-hospital selection picks new hospitals across Bengaluru
+    for label, lat, lng, expected_code in [
+        ("Hebbal Flyover", 13.0405, 77.5915, "HOSP-AST"),
+        ("Bellandur Gate", 12.9280, 77.6840, "HOSP-SKR"),
+        ("Bannerghatta Rd", 12.8945, 77.5980, "HOSP-FRT"),
+    ]:
+        prev = client.post(
+            "/api/emergency/two-leg-preview",
+            json={
+                "ambulance_id": 1,
+                "patient_from_location": label,
+                "patient_pickup_lat": lat,
+                "patient_pickup_lng": lng,
+                "force_fallback": True,
+            },
+        )
+        assert prev.status_code == 200
+        assert prev.get_json()["hospital"]["code"] == expected_code
+
+    # 3. Verify proper signal lifecycle & safe reset as ADMIN/operator
+    login_as(client, "admin", "admin123")
+    j_mg = next(j for j in junctions if j["code"] == "JNC-MG")
+    j_hbl = next(j for j in junctions if j["code"] == "JNC-HBL")
+
+    # NORMAL -> PRIORITY_GREEN automatically inserts CLEARANCE first
+    pg_resp = client.post(
+        f"/api/junctions/{j_mg['id']}/signal",
+        json={
+            "target_state": "PRIORITY_GREEN",
+            "approach_direction": "E-W",
+            "reason": "Operator green wave check",
+            "force_bypass_min_duration": True,
+        },
+    )
+    assert pg_resp.status_code == 200
+    assert pg_resp.get_json()["junction"]["signal_state"] == "PRIORITY_GREEN"
+
+    # PRIORITY_GREEN -> NORMAL walks COMPLETED -> RECOVERING -> NORMAL safely
+    norm_resp = client.post(
+        f"/api/junctions/{j_mg['id']}/signal",
+        json={"target_state": "NORMAL", "reason": "Manual restore check"},
+    )
+    assert norm_resp.status_code == 200
+    assert norm_resp.get_json()["junction"]["signal_state"] == "NORMAL"
+
+    logs = client.get(f"/api/junctions/{j_mg['id']}/logs").get_json()["logs"]
+    recent_states = [(l["previous_state"], l["new_state"]) for l in logs[:5]]
+    assert ("RECOVERING", "NORMAL") in recent_states
+    assert ("COMPLETED", "RECOVERING") in recent_states
+    assert ("PRIORITY_GREEN", "COMPLETED") in recent_states
+
+    # 4. Active emergency ownership & perpendicular conflict protection
+    login_as(client, "driver1", "driver123")
+    start = client.post(
+        "/api/emergency/start",
+        json={
+            "ambulance_id": 1,
+            "hospital_id": 1,
+            "emergency_category": "CRITICAL_CARDIAC",
+            "force_fallback": True,
+        },
+    )
+    assert start.status_code == 201
+    emg = start.get_json()["emergency"]
+    first_cj = emg["corridor_junctions"][0]
+    active_jid = first_cj["junction_id"]
+    active_axis = first_cj["approach_direction"]
+    perp_axis = "E-W" if active_axis == "N-S" else "N-S"
+
+    # Simulate an active PRIORITY_GREEN owned by this emergency at active_jid
+    login_as(client, "admin", "admin123")
+    execute_db(
+        """
+        UPDATE junctions
+        SET signal_state = 'PRIORITY_GREEN', active_approach_direction = ?, active_emergency_id = ?
+        WHERE id = ?
+        """,
+        (active_axis, emg["id"], active_jid),
+        db_path=db_path,
+    )
+
+    # Unprotected NORMAL reset on an actively held emergency junction returns 409
+    blocked_reset = client.post(
+        f"/api/junctions/{active_jid}/signal",
+        json={"target_state": "NORMAL", "reason": "Accidental reset"},
+    )
+    assert blocked_reset.status_code == 409
+
+    # Perpendicular manual PRIORITY_GREEN conflict is rejected with 400
+    conflict = client.post(
+        f"/api/junctions/{active_jid}/signal",
+        json={
+            "target_state": "PRIORITY_GREEN",
+            "approach_direction": perp_axis,
+            "reason": "Conflicting axis test",
+            "force_bypass_min_duration": True,
+        },
+    )
+    assert conflict.status_code == 400
+    assert "conflict blocked" in conflict.get_json()["error"].lower()
+
+    # 5. Bulk reset-all resets non-emergency junctions and skips actively protected ones
+    prep_hbl = client.post(
+        f"/api/junctions/{j_hbl['id']}/signal",
+        json={"target_state": "STANDBY", "reason": "Idle standby before bulk reset"},
+    )
+    assert prep_hbl.status_code == 200
+
+    reset_all = client.post(
+        "/api/junctions/reset-all",
+        json={"reason": "Restore idle intersections"},
+    )
+    assert reset_all.status_code == 200
+    reset_data = reset_all.get_json()
+    assert reset_data["ok"] is True
+    assert j_hbl["code"] in reset_data["reset_codes"]
+    assert any(item["emergency_code"] == emg["emergency_code"] for item in reset_data["skipped_active"])
+
+    # 6. Verify patient pickup includes Browser GPS control on /ambulance
+    login_as(client, "driver1", "driver123")
+    amb_page = client.get("/ambulance")
+    assert amb_page.status_code == 200
+    amb_html = amb_page.get_data(as_text=True)
+    assert 'id="pickupGpsBtn"' in amb_html
+    assert "usePickupBrowserGPS()" in amb_html
+

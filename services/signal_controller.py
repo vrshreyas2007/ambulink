@@ -44,6 +44,23 @@ class SignalController:
             return {"ok": False, "error": "Junction not found"}
 
         current_state = junction["signal_state"]
+
+        # Safety check 4 (conflict check first, even if target_state == current_state):
+        # prevent conflicting green/clearance approach if an active emergency holds perpendicular axis
+        if (
+            target_state in ("PREPARING", "CLEARANCE", "PRIORITY_GREEN")
+            and junction["active_emergency_id"] is not None
+            and (emergency_id is None or junction["active_emergency_id"] != emergency_id)
+            and approach_direction is not None
+            and junction["active_approach_direction"] is not None
+            and junction["active_approach_direction"] != approach_direction
+            and current_state in ("CLEARANCE", "PRIORITY_GREEN")
+        ):
+            return {
+                "ok": False,
+                "error": f"Conflict blocked at {junction['code']}: active emergency holds {junction['active_approach_direction']}.",
+            }
+
         if current_state == target_state:
             # Update ETA/metadata without redundant transition log
             execute_db(
@@ -95,20 +112,6 @@ class SignalController:
                     "deferred": True,
                     "error": f"Minimum {current_state} phase duration ({min_dur}s) not yet elapsed ({elapsed:.1f}s).",
                 }
-
-        # Safety check 4: prevent conflicting green approach if another emergency holds junction
-        if (
-            target_state in ("PREPARING", "CLEARANCE", "PRIORITY_GREEN")
-            and junction["active_emergency_id"] is not None
-            and emergency_id is not None
-            and junction["active_emergency_id"] != emergency_id
-            and junction["active_approach_direction"] != approach_direction
-            and current_state in ("CLEARANCE", "PRIORITY_GREEN")
-        ):
-            return {
-                "ok": False,
-                "error": f"Conflict blocked at {junction['code']}: another emergency holds {junction['active_approach_direction']}.",
-            }
 
         new_emg_id = None if target_state == "NORMAL" else (emergency_id if emergency_id is not None else junction["active_emergency_id"])
         new_amb_id = None if target_state == "NORMAL" else (ambulance_id if ambulance_id is not None else junction["active_ambulance_id"])
@@ -205,6 +208,75 @@ class SignalController:
                 bypass_min_duration=True,
             )
         return {"ok": True, "state": current}
+
+    def safe_reset_to_normal(
+        self,
+        junction_id: int,
+        *,
+        reason: str = "Operator reset to normal signal cycle",
+        authorized_by: str = "ADMIN",
+        bypass_min_duration: bool = True,
+    ) -> dict[str, Any]:
+        """Safely transition any junction from any phase back to NORMAL through required recovery phases."""
+        junction = query_one("SELECT * FROM junctions WHERE id = ?", (junction_id,), db_path=self.db_path)
+        if not junction:
+            return {"ok": False, "error": "Junction not found"}
+
+        emg_id = junction.get("active_emergency_id")
+        amb_id = junction.get("active_ambulance_id")
+        state = junction["signal_state"]
+
+        if state == "NORMAL":
+            if emg_id is not None or amb_id is not None or junction.get("active_approach_direction") is not None:
+                execute_db(
+                    """
+                    UPDATE junctions
+                    SET active_emergency_id = NULL, active_ambulance_id = NULL,
+                        active_approach_direction = NULL, predicted_eta_seconds = NULL,
+                        last_updated = datetime('now')
+                    WHERE id = ?
+                    """,
+                    (junction_id,),
+                    db_path=self.db_path,
+                )
+            return {"ok": True, "state": "NORMAL", "unchanged": True, "junction": query_one("SELECT * FROM junctions WHERE id = ?", (junction_id,), db_path=self.db_path)}
+
+        if state == "PRIORITY_GREEN":
+            res = self.transition_state(
+                junction_id,
+                "COMPLETED",
+                emergency_id=emg_id,
+                ambulance_id=amb_id,
+                reason=f"Closing priority green ({reason})",
+                authorized_by=authorized_by,
+                bypass_min_duration=bypass_min_duration,
+            )
+            if not res.get("ok"):
+                return res
+            state = "COMPLETED"
+
+        if state in ("COMPLETED", "CLEARANCE"):
+            res = self.transition_state(
+                junction_id,
+                "RECOVERING",
+                emergency_id=emg_id,
+                ambulance_id=amb_id,
+                reason=f"Safety recovery phase ({reason})",
+                authorized_by=authorized_by,
+                bypass_min_duration=bypass_min_duration,
+            )
+            if not res.get("ok"):
+                return res
+
+        return self.transition_state(
+            junction_id,
+            "NORMAL",
+            emergency_id=emg_id,
+            ambulance_id=amb_id,
+            reason=reason,
+            authorized_by=authorized_by,
+            bypass_min_duration=bypass_min_duration,
+        )
 
     def release_emergency_junctions(self, emergency_id: int, ambulance_id: int) -> None:
         """Restore every junction currently owned by `emergency_id` back to NORMAL safely."""

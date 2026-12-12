@@ -18,7 +18,14 @@
     </button>
   </div>
   <div class="d-flex align-items-center gap-2 flex-wrap">
-    <input type="text" id="junctionSearch" class="form-control form-control-sm" style="width: 210px;" placeholder="Search junction or road..." oninput="renderFilteredJunctions()" />
+    <input type="text" id="junctionSearch" class="form-control form-control-sm" style="width: 195px;" placeholder="Search junction or road..." oninput="renderFilteredJunctions()" />
+    <select id="overrideAxisSelect" class="form-select form-select-sm w-auto" title="Manual Signal Approach Axis">
+      <option value="N-S">Axis: N-S</option>
+      <option value="E-W">Axis: E-W</option>
+    </select>
+    <button type="button" id="resetAllSignalsBtn" class="btn btn-xs btn-outline-danger d-none" onclick="resetAllIdleSignals()">
+      <i class="bi bi-arrow-counterclockwise"></i> Reset Idle
+    </button>
     <div class="phase-pipeline d-none d-xl-flex">
       <span class="signal-lamp sig-NORMAL">NORMAL</span><span class="phase-arrow">&rarr;</span>
       <span class="signal-lamp sig-STANDBY">STANDBY</span><span class="phase-arrow">&rarr;</span>
@@ -197,6 +204,7 @@
               <span class="text-muted me-1" style="font-size: 0.7rem;">Signal:</span>
               <button class="btn btn-xs btn-outline-primary" onclick="overrideSignal(${j.id}, 'STANDBY')">Standby</button>
               <button class="btn btn-xs btn-outline-warning" onclick="overrideSignal(${j.id}, 'PREPARING')">Prep</button>
+              <button class="btn btn-xs btn-outline-danger" onclick="overrideSignal(${j.id}, 'CLEARANCE')">Clear</button>
               <button class="btn btn-xs btn-outline-success" onclick="overrideSignal(${j.id}, 'PRIORITY_GREEN')">Green</button>
               <button class="btn btn-xs btn-outline-secondary" onclick="overrideSignal(${j.id}, 'NORMAL')">Reset</button>
             </div>` : ''}
@@ -258,31 +266,35 @@
   window.overrideSignal = async function (jid, targetState) {
     try {
       const curr = allJunctions.find((j) => j.id === jid);
-      if (targetState === "NORMAL" && curr && curr.signal_state === "PRIORITY_GREEN") {
-        await window.AMBULINK.api(`/api/junctions/${jid}/signal`, {
-          method: "POST",
-          body: {
-            target_state: "RECOVERING",
-            approach_direction: curr.active_approach_direction || "N-S",
-            reason: "Interactive console safety recovery before NORMAL",
-            force_bypass_min_duration: true,
-          },
-        });
-      }
+      const axis = document.getElementById("overrideAxisSelect").value || (curr && curr.active_approach_direction) || "N-S";
       await window.AMBULINK.api(`/api/junctions/${jid}/signal`, {
         method: "POST",
         body: {
           target_state: targetState,
-          approach_direction: (curr && curr.active_approach_direction) || "N-S",
-          reason: `Interactive console transition to ${targetState}`,
+          approach_direction: axis,
+          reason: `Interactive console transition to ${targetState} (${axis})`,
           force_bypass_min_duration: true,
         },
       });
-      window.AMBULINK.showToast("Signal Updated", `Virtual signal set to ${targetState}.`, "SUCCESS");
+      window.AMBULINK.showToast("Signal Updated", `Virtual signal set to ${targetState} (${axis}).`, "SUCCESS");
       selectedJunctionId = jid;
       loadJunctions();
     } catch (e) {
       window.AMBULINK.showToast("Transition Blocked", e.message, "WARNING");
+    }
+  };
+
+  window.resetAllIdleSignals = async function () {
+    try {
+      const res = await window.AMBULINK.api("/api/junctions/reset-all", {
+        method: "POST",
+        body: { reason: "Operator bulk reset of idle junctions" },
+      });
+      const skippedMsg = res.skipped_active?.length ? ` (${res.skipped_active.length} active emergency junctions kept protected)` : "";
+      window.AMBULINK.showToast("Signals Reset", `Restored ${res.reset_count} junction(s) to NORMAL.${skippedMsg}`, "INFO");
+      loadJunctions();
+    } catch (e) {
+      window.AMBULINK.showToast("Reset Error", e.message, "CRITICAL");
     }
   };
 
@@ -310,6 +322,12 @@
       jncRefreshTimer = null;
       loadJunctions();
     }, 100);
+  }
+
+  if (canOverrideSignal) {
+    document.getElementById("resetAllSignalsBtn").classList.remove("d-none");
+  } else {
+    document.getElementById("overrideAxisSelect").classList.add("d-none");
   }
 
   loadJunctions();

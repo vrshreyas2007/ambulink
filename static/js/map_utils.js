@@ -13,6 +13,7 @@ window.AMBULINK_MAP = (function () {
       junctions: L.layerGroup().addTo(map),
       hospitals: L.layerGroup().addTo(map),
       pickups: L.layerGroup().addTo(map),
+      draftPickup: L.layerGroup().addTo(map),
       ambulances: L.layerGroup().addTo(map),
     };
     const junctionMarkers = {};
@@ -169,6 +170,7 @@ window.AMBULINK_MAP = (function () {
         if (r.is_recommended && Array.isArray(r.trip_waypoints)) {
           const pWp = r.trip_waypoints.find((w) => w.role === "PATIENT_PICKUP");
           if (pWp && pWp.lat != null && pWp.lng != null) {
+            layers.draftPickup.clearLayers();
             L.marker([pWp.lat, pWp.lng], { icon: pickupIcon(pWp.label || "Patient Pickup"), zIndexOffset: 700 })
               .bindPopup(`<strong>Patient Pickup</strong><br>${pWp.label || ""}`)
               .addTo(layers.pickups);
@@ -180,6 +182,7 @@ window.AMBULINK_MAP = (function () {
         const wps = emg.trip_waypoints || [];
         const pWp = wps.find((w) => w.role === "PATIENT_PICKUP");
         if (pWp && pWp.lat != null && pWp.lng != null) {
+          layers.draftPickup.clearLayers();
           L.marker([pWp.lat, pWp.lng], { icon: pickupIcon(pWp.label || "Patient Pickup"), zIndexOffset: 700 })
             .bindPopup(`<strong>Patient Pickup (${emg.emergency_code})</strong><br>${pWp.label || ""}`)
             .addTo(layers.pickups);
@@ -232,6 +235,18 @@ window.AMBULINK_MAP = (function () {
       });
     }
 
+    function setDraftPickup(lat, lng, label = "Patient Pickup", panToPin = false) {
+      layers.draftPickup.clearLayers();
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+      const safeLabel = (label || "Patient Pickup").trim() || "Patient Pickup";
+      L.marker([lat, lng], { icon: pickupIcon(safeLabel), zIndexOffset: 750 })
+        .bindPopup(`<strong>Patient Pickup</strong><br>${safeLabel}`)
+        .addTo(layers.draftPickup);
+      if (panToPin) {
+        map.panTo([lat, lng], { animate: true });
+      }
+    }
+
     function fitToRoutesOrMarkers(coordsList) {
       if (!coordsList || coordsList.length === 0) return;
       try {
@@ -245,6 +260,7 @@ window.AMBULINK_MAP = (function () {
       renderJunctions,
       renderAmbulances,
       renderCorridors,
+      setDraftPickup,
       fitToRoutesOrMarkers,
       focusJunction,
     };
